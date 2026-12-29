@@ -1,0 +1,17 @@
+name: Tests
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup default stable
+      - run: rustup component add rustfmt
+      - run: ./tools/stockfish.ps1
+      - run: cargo fmt --check
+      - run: cargo test --release --locked -- --nocapture

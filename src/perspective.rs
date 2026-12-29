@@ -109,8 +109,10 @@ impl Style {
             Wood if (101..204).contains(&r) && r - g > 38 && g - b > 19 => -1,
             Top if g >= 205 && b >= 190 => 1,
             Top if g < 190 && r > g + 5 && r - b < 72 => -1,
-            Low | Front | Side | Diagonal if g >= 209 && b >= 172 => 1,
-            Low | Front | Side | Diagonal if g < 204 && r >= g + 5 && r - b < 93 => -1,
+            Front | Side | Diagonal if g >= 209 && b >= 172 && g >= b => 1,
+            Front | Side | Diagonal if g < 204 && r >= g + 5 && r - b < 93 && g >= b => -1,
+            Low if g >= 209 && b >= 172 => 1,
+            Low if g < 204 && r >= g + 5 && r - b < 93 => -1,
             Mono if r.max(g).max(b) < 20 => -1,
             Mono if r.min(g).min(b) > 246 => 1,
             _ => 0,
@@ -1637,5 +1639,42 @@ fn recover_after_bishop_g4() {
         let (recovered, board) = opening(raw.map(side)).expect("cold recovery after 5...Bg4");
         assert_eq!(recovered, raw);
         assert_eq!(board.side_to_move(), b.side_to_move());
+    }
+}
+
+#[test]
+fn cool_tinted_boards_are_not_flat_views() {
+    for style in [Front, Side, Diagonal] {
+        assert_eq!(style.tile(0xfffbf2), 1);
+        assert_eq!(style.tile(0x855f55), -1);
+        assert_eq!(style.tile(0xeee6fc), 0);
+        assert_eq!(style.tile(0x5a414b), 0);
+    }
+}
+
+#[test]
+fn rejects_cool_tinted_photo_boards() {
+    for (light, dark, expected) in [(0xfffbf2, 0x855f55, true), (0xeee6fc, 0x5a414b, false)] {
+        let cam = photo::Camera::Mobile;
+        let n = 640;
+        let r = Rect { x: 40, y: 30, n };
+        let mut im = Image {
+            w: 720,
+            h: 500,
+            pixels: vec![0x292a30; 720 * 500],
+        };
+        for y in r.y..r.y + Photo(cam).height(n) {
+            for x in r.x..r.x + n {
+                if let Some(sq) = Photo(cam).square(r, x, y, false) {
+                    let i = sq as usize;
+                    im.pixels[(y * im.w + x) as usize] = if (i / 8 + i % 8) % 2 == 0 {
+                        light
+                    } else {
+                        dark
+                    };
+                }
+            }
+        }
+        assert_eq!(photo::find(&im).is_some(), expected);
     }
 }

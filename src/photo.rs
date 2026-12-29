@@ -53,5 +53,26 @@ pub fn score(im: &Image, r: Rect, cam: Camera) -> i32 {
     grid_fit::score(im, r, cam)
 }
 pub fn find(im: &Image) -> Option<(Rect, Style)> {
-    grid_fit::find(im).map(|(r, cam)| (r, Photo(cam)))
+    let (r, cam) = grid_fit::find(im)?;
+    let mut sums = [0i64; 3];
+    let mut count = 0;
+    for i in 0..64 {
+        for (du, dv) in [(0.25, 0.25), (0.75, 0.75), (0.25, 0.75), (0.75, 0.25)] {
+            let u = ((i % 8) as f32 + du) / 8.;
+            let v = ((i / 8) as f32 + dv) / 8.;
+            let (dx, dy) = cam.point(r.n, u, v);
+            let (x, y) = (r.x + dx, r.y + dy);
+            if (0..im.w).contains(&x) && (0..im.h).contains(&y) {
+                let [b, g, red, _] = im.at(x, y).to_le_bytes();
+                sums[0] += red as i64;
+                sums[1] += g as i64;
+                sums[2] += b as i64;
+                count += 1;
+            }
+        }
+    }
+    if count == 0 || sums[0] < sums[2] || sums[1] < sums[2] {
+        return None;
+    }
+    Some((r, Photo(cam)))
 }
