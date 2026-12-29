@@ -83,7 +83,7 @@ impl eframe::App for ControlCenter {
                 }
             });
             if self.show_study {
-                self.study.update(ctx, frame);
+                eframe::App::update(&mut self.study, ctx, frame);
             }
             return;
         }
