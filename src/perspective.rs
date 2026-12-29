@@ -974,11 +974,40 @@ pub fn detect(im: &Image) -> Vec<(Rect, Style)> {
             *r = align_slate(im, *r)
         }
     }
-    if found.is_empty() {
-        if let Some((r, t)) = photo::find(im) {
-            // Leave a well-supported flat board to the regular 2D reader.
-            if !matches!(t, Photo(photo::Camera::Flat)) || im.score(r) < 47 {
-                found.push((r, t));
+    // Prefer the strongest fit when an offset by a whole cell creates a
+    // larger overlapping box. Keep boards in different windows independent.
+    found.sort_by_cached_key(|&(r, t)| -t.score(im, r));
+    let mut kept: Vec<(Rect, Style)> = Vec::new();
+    for (r, t) in found {
+        if kept.iter().any(|(q, s)| {
+            t == *s
+                && r.n.abs_diff(q.n) < (r.n / 4) as u32
+                && (r.x - q.x).abs() < r.n / 3
+                && (r.y - q.y).abs() < r.n / 3
+        }) {
+            continue;
+        }
+        kept.push((r, t));
+    }
+    let mut found = kept;
+    if found.iter().all(|(_, t)| matches!(t, Low | Top | Front)) {
+        if let Some((r, Photo(cam))) = photo::find(im) {
+            let area = r.n * Photo(cam).height(r.n);
+            if cam.size() == 10
+                || found.iter().all(|(q, t)| {
+                    area > q.n * t.height(q.n) * 5 / 4
+                        || (matches!(t, Front)
+                            && t.score(im, *q) < 225
+                            && photo::score(im, r, cam) > 220)
+                })
+            {
+                found.retain(|(q, _)| {
+                    !(q.x + q.n / 2 >= r.x
+                        && q.x + q.n / 2 <= r.x + r.n
+                        && q.y >= r.y - r.n / 8
+                        && q.y < r.y + Photo(cam).height(r.n))
+                });
+                found.push((r, Photo(cam)));
             }
         }
     }

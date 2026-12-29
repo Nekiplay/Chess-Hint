@@ -135,13 +135,15 @@ fn perspective_photos() {
     for entry in fs::read_dir(root).unwrap() {
         let path = entry.unwrap().path();
         let data = fs::read(&path).unwrap();
-        let (header, bytes) = data.split_at(40);
+        let (header, bytes) = data.split_at(48);
         let mut fields = header
             .chunks_exact(4)
             .map(|p| i32::from_le_bytes(p.try_into().unwrap()));
         let mut value = || fields.next().unwrap();
         let (w, h) = (value(), value());
         let corners: [(i32, i32); 4] = std::array::from_fn(|_| (value(), value()));
+        let grid = value();
+        let tolerance = (value() * w.max(h) + 999) / 1000;
         let im = Image {
             w,
             h,
@@ -156,12 +158,20 @@ fn perspective_photos() {
         total += 1;
         eprintln!("{name} {board:?}");
         let matched = board.is_some_and(|(r, style)| {
+            let size = if let Photo(cam) = style {
+                cam.size()
+            } else {
+                8
+            };
+            if size != grid as usize {
+                return false;
+            }
             let points =
                 [(0., 0.), (1., 0.), (1., 1.), (0., 1.)].map(|(u, v)| style.point(r.n, u, v));
             (0..4).any(|shift| {
                 points.iter().enumerate().all(|(i, &(x, y))| {
                     let (a, b) = corners[(i + shift) % 4];
-                    (r.x + x - a).abs().max((r.y + y - b).abs()) <= w.max(h) / 25
+                    (r.x + x - a).abs().max((r.y + y - b).abs()) <= tolerance
                 })
             })
         });

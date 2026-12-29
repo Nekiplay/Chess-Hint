@@ -306,6 +306,9 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                 let mut boxes = full.detect();
                 boxes.retain(|r| full.score(*r) >= 47);
                 let mut projected = crate::perspective::detect(&full);
+                // Keep the 2D piece reader when the photo fit describes
+                // the same board. A 10x10 grid is never a legal 8x8 crop.
+                projected.retain(|(r,t)| !matches!(t, crate::perspective::Style::Photo(cam) if cam.size()==8 && boxes.iter().any(|q|q.near(*r))));
                 for (q, _) in &mut projected {
                     boxes.retain(|r| !r.near(*q));
                     boxes.push(*q);
@@ -920,6 +923,21 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
         panel = (x, yy);
     }
     if s.pos.is_none() && s.status.starts_with("Доска найдена") {
+        if let Some(crate::perspective::Style::Photo(cam)) = s.style {
+            // Short corner ticks leave the squares and the pieces visible.
+            for (u, v) in [(0., 0.), (1., 0.), (1., 1.), (0., 1.)] {
+                let point = |u, v| {
+                    let (a, b) = cam.point(r.n, u, v);
+                    (x + a, y + b)
+                };
+                for end in [
+                    point(u + (1. - 2. * u) * 0.045, v),
+                    point(u, v + (1. - 2. * v) * 0.045),
+                ] {
+                    line(dc, point(u, v), end, 0x3abaff, 2);
+                }
+            }
+        }
         text(dc, x, (y - size - 4).max(0), &label, 0x3abaff, size)
     }
     if s.pos.is_some() || s.status.starts_with("Ошибка") {
@@ -946,7 +964,7 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
             dc,
             left + 18,
             top + 14,
-            "ChessHint   /   4.6.7",
+            "ChessHint   /   4.6.8",
             0x91f78c,
             23,
         );

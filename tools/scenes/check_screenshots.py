@@ -98,8 +98,9 @@ def prepare_photos(folder):
             or np.shape(corners) != (4, 2)
         ):
             raise ValueError(name)
+        limits = [case.get("grid", 8), round(case.get("tolerance", 0.04) * 1000)]
         with (folder / name).open("wb") as file:
-            np.array([size, *corners], dtype="<i4").tofile(file)
+            np.array([size, *corners, limits], dtype="<i4").tofile(file)
             cv2.cvtColor(frame, cv2.COLOR_BGR2RGB).tofile(file)
         # Recheck at another zoom and offset without changing the source files.
         small = cv2.resize(frame, None, fx=0.8, fy=0.8, interpolation=cv2.INTER_AREA)
@@ -108,7 +109,9 @@ def prepare_photos(folder):
         )
         projected = np.rint(np.array(corners) * 0.8 + [51, 32])
         with (folder / ("scaled-" + name)).open("wb") as file:
-            np.array([padded.shape[1::-1], *projected], dtype="<i4").tofile(file)
+            np.array([padded.shape[1::-1], *projected, limits], dtype="<i4").tofile(
+                file
+            )
             cv2.cvtColor(padded, cv2.COLOR_BGR2RGB).tofile(file)
 
 

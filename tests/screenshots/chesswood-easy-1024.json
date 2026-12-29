@@ -1,0 +1,10 @@
+{
+  "image": "chesswood-easy-1024.png",
+  "style": "Slate",
+  "rect": [
+    52,
+    137,
+    715
+  ],
+  "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+}
