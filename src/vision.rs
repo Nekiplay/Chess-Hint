@@ -52,7 +52,7 @@ fn gray(p: u32) -> i32 {
     (((p & 255) + 2 * ((p >> 8) & 255) + ((p >> 16) & 255)) / 4) as i32
 }
 impl Image {
-    fn at(&self, x: i32, y: i32) -> u32 {
+    pub(crate) fn at(&self, x: i32, y: i32) -> u32 {
         self.pixels[(y * self.w + x) as usize]
     }
     fn level(&self, x: i32, y: i32) -> i32 {

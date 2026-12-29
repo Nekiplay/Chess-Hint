@@ -25,6 +25,7 @@ use windows_sys::Win32::{
 #[derive(Clone, Default)]
 struct Scene {
     area: Rect,
+    style: Option<crate::perspective::Style>,
     pos: Option<Position>,
     hints: Vec<Hint>,
     stale: bool,
@@ -203,6 +204,10 @@ fn track(shared: Shared, commands: Receiver<Action>) {
     let mut force = None;
     let mut last_seen = Instant::now();
     let mut last_visible = Instant::now();
+    let seed = std::env::current_exe()
+        .ok()
+        .and_then(|p| std::fs::read_to_string(p.with_file_name("position.fen")).ok())
+        .and_then(|s| s.trim().parse::<Board>().ok());
     let mut refresh = false;
     let mut recovery = Recovery::default();
     let mut clean: Option<Image> = None;
@@ -287,6 +292,14 @@ fn track(shared: Shared, commands: Receiver<Action>) {
             if let Some(full) = grab(x, y, w, h) {
                 let mut boxes = full.detect();
                 boxes.retain(|r| full.score(*r) >= 47);
+                let mut projected = crate::perspective::detect(&full);
+                for (q, _) in &mut projected {
+                    boxes.retain(|r| !r.near(*q));
+                    boxes.push(*q);
+                    q.x += x;
+                    q.y += y;
+                }
+                boxes.sort_by_key(|r| -r.n);
                 for r in &mut boxes {
                     r.x += x;
                     r.y += y
@@ -335,6 +348,7 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                             force = None;
                         }
                         clean = None;
+                        s.style = projected.iter().find(|(r, _)| *r == area).map(|p| p.1);
                         s.area = area;
                         previous = None;
                         last_seen = now;
@@ -350,14 +364,22 @@ fn track(shared: Shared, commands: Receiver<Action>) {
         }
         let r = s.area;
         if r.n > 0 && (s.pos.is_some() || recovery.host.is_null() || owner(r) == recovery.host) {
-            if let Some(frame) = grab(r.x, r.y, r.n, r.n) {
+            if let Some(frame) = grab(r.x, r.y, r.n, s.style.map_or(r.n, |t| t.height(r.n))) {
                 let region = Rect { x: 0, y: 0, n: r.n };
-                if frame.score(region) >= 8 {
+                let sample = match s.style {
+                    Some(t) => t.read(
+                        &frame,
+                        s.pos.as_ref().or(recovery.history.as_ref()),
+                        seed.as_ref(),
+                    ),
+                    None => frame.read(region),
+                };
+                if sample.is_some() || frame.score(region) >= 8 {
                     last_visible = now
                 }
                 // Some desktop capture paths include our own layered window.
                 // Compare only unobstructed pixels until the underlying board moves.
-                if frame.has_labels() {
+                if s.style.is_none() && frame.has_labels() {
                     if s.pos.is_none() {
                         // The renderer has not yet processed the previous detach.
                         previous = None;
@@ -376,7 +398,7 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                         clean = None;
                         publish(&shared, &s);
                     }
-                } else if let Some(raw) = frame.read(region) {
+                } else if let Some(raw) = sample {
                     if previous == Some(raw) {
                         let same = s.pos.as_ref().is_some_and(|p| {
                             if p.flip {
@@ -396,7 +418,13 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                         } else if let Some(mut p) =
                             Position::read(raw, s.pos.as_ref().or(recovery.history.as_ref()), force)
                         {
-                            if p.boards.len() == 2 {
+                            if s.style.is_some() {
+                                if let Some(b) =
+                                    seed.as_ref().filter(|b| crate::position::cells(b) == p.a)
+                                {
+                                    p.boards = vec![b.clone()]
+                                }
+                            } else if p.boards.len() == 2 {
                                 if let Some(side) = frame.pawn_turn(region, &p.a, p.flip) {
                                     p.boards.retain(|b| b.side_to_move() == side);
                                 }
@@ -516,6 +544,14 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
     if let Some(ref p) = s.pos {
         let center = |sq: Square| {
             let i = (sq as i32) ^ if p.flip { 7 } else { 56 };
+            if let Some(t) = s.style {
+                let (dx, dy) = t.point(
+                    r.n,
+                    ((i % 8) as f32 + 0.5) / 8.,
+                    ((i / 8) as f32 + 0.5) / 8.,
+                );
+                return (x + dx, y + dy);
+            }
             (
                 x + (i % 8 * 2 + 1) * r.n / 16,
                 y + (i / 8 * 2 + 1) * r.n / 16,
@@ -523,6 +559,31 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
         };
         let b = &p.boards[0];
         for i in 0..8 {
+            if let Some(t) = s.style {
+                let u = (i as f32 + 0.5) / 8.;
+                let f = if p.flip { 7 - i } else { i };
+                for v in [0.0, 1.0] {
+                    let (dx, dy) = t.point(r.n, u, v);
+                    text(
+                        dc,
+                        x + dx - size / 4,
+                        y + dy - size / 2,
+                        &((b'a' + f as u8) as char).to_string(),
+                        0xffffff,
+                        size,
+                    );
+                    let (dx, dy) = t.point(r.n, v, u);
+                    text(
+                        dc,
+                        x + dx - size / 4,
+                        y + dy - size / 2,
+                        &(8 - f).to_string(),
+                        0xffffff,
+                        size,
+                    );
+                }
+                continue;
+            }
             let f = if p.flip { 7 - i } else { i };
             let u = (i * 2 + 1) * r.n / 16;
             for edge in [0, r.n - size - 3] {
@@ -650,7 +711,7 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
             ),
             &mut mon,
         );
-        let below = y + r.n + 3;
+        let below = y + s.style.map_or(r.n, |t| t.height(r.n)) + 3;
         let above = y - size - 8;
         let yy = if below + size + 5 <= mon.rcMonitor.bottom - oy {
             below
@@ -681,7 +742,7 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
         let brush = CreateSolidBrush(0x241d19);
         FillRect(dc, &bounds, brush);
         DeleteObject(brush);
-        text(dc, left + 18, top + 14, "ChessHint   /   4.3", 0x91f78c, 23);
+        text(dc, left + 18, top + 14, "ChessHint   /   4.4", 0x91f78c, 23);
         let state = if s.status.is_empty() {
             format!("{} × {} px", r.n, r.n)
         } else {
@@ -909,10 +970,11 @@ pub fn run() {
                     if !cursor_ok || d.scene.stale {
                         return None;
                     }
-                    d.scene
-                        .area
-                        .square(cursor.x, cursor.y, p.flip)
-                        .filter(|&sq| p.boards[0].occupied().has(sq))
+                    match d.scene.style {
+                        Some(t) => t.square(d.scene.area, cursor.x, cursor.y, p.flip),
+                        None => d.scene.area.square(cursor.x, cursor.y, p.flip),
+                    }
+                    .filter(|&sq| p.boards[0].occupied().has(sq))
                 });
                 if d.dirty || current != hovered {
                     hovered = current;
