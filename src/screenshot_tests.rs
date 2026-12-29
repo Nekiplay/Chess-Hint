@@ -130,7 +130,6 @@ fn full_frames() {
 fn perspective_photos() {
     let root = std::env::var("CHESS_PHOTOS").unwrap();
     let mut misses = Vec::new();
-    let strict = std::env::var_os("STRICT_PHOTOS").is_some();
     let mut total = 0;
     let mut recognized = 0;
     for entry in fs::read_dir(root).unwrap() {
@@ -156,16 +155,6 @@ fn perspective_photos() {
         let name = path.file_name().unwrap().to_str().unwrap();
         total += 1;
         eprintln!("{name} {board:?}");
-        // Only a missing detection is expected for these four cases.
-        // A wrong board or an unlisted miss must always fail.
-        let known_miss = matches!(
-            name,
-            "mobile.webp" | "walnut.jpg" | "showroom.webp" | "captured.jpg"
-        );
-        if board.is_none() && known_miss && !strict {
-            eprintln!("::warning::Board not detected in {name}");
-            continue;
-        }
         let matched = board.is_some_and(|(r, style)| {
             let points =
                 [(0., 0.), (1., 0.), (1., 1.), (0., 1.)].map(|(u, v)| style.point(r.n, u, v));
@@ -180,9 +169,6 @@ fn perspective_photos() {
             misses.push(name.to_string());
         } else {
             recognized += 1;
-            if known_miss {
-                eprintln!("::notice::Remove {name} from the known misses");
-            }
         }
     }
     assert!(total > 0);

@@ -4,6 +4,8 @@ use crate::{
     vision::{Image, Rect},
 };
 use cozy_chess::Board;
+#[path = "photo.rs"]
+mod photo;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Style {
     Slate,
@@ -15,11 +17,13 @@ pub enum Style {
     Front,
     Side,
     Diagonal,
+    Photo(photo::Camera),
 }
 use Style::*;
 impl Style {
     fn params(self) -> (f32, f32) {
         match self {
+            Photo(cam) => (1., cam.height()),
             Slate => (0.785, 0.758),
             Marble => (0.71, 0.654),
             Wood => (0.908, 0.843),
@@ -35,6 +39,9 @@ impl Style {
         (n as f32 * self.params().1).round() as i32
     }
     pub fn point(self, n: i32, u: f32, v: f32) -> (i32, i32) {
+        if let Photo(cam) = self {
+            return cam.point(n, u, v);
+        }
         if self == Diagonal {
             let k = n as f32 / (1. - 0.18834 * u - 0.27298 * v);
             return (
@@ -58,6 +65,17 @@ impl Style {
         let u = 0.5 + ((x - r.x) as f32 / r.n as f32 - 0.5) / z;
         let v = t / z;
         let (u, v) = match self {
+            Photo(cam) => {
+                let [a, b, c, d, e, f, g, h] = cam.matrix();
+                let px = (x - r.x) as f32 / r.n as f32;
+                let py = (y - r.y) as f32 / r.n as f32;
+                let (a, b, d, e) = (a - px * g, b - px * h, d - py * g, e - py * h);
+                let det = a * e - b * d;
+                (
+                    ((px - c) * e - (py - f) * b) / det,
+                    ((py - f) * a - (px - c) * d) / det,
+                )
+            }
             Side => (1. - v, u),
             Diagonal => {
                 let x = (x - r.x) as f32 / r.n as f32;
@@ -148,6 +166,9 @@ impl Style {
         next.score(im, new) <= prior + if stale { 0 } else { 16 }
     }
     fn score(self, im: &Image, r: Rect) -> i32 {
+        if let Photo(cam) = self {
+            return photo::score(im, r, cam);
+        }
         if r.x < 0 || r.y < 0 || r.x + r.n > im.w || r.y + self.height(r.n) > im.h {
             return 0;
         }
@@ -214,6 +235,9 @@ impl Style {
         hits
     }
     pub fn read(self, im: &Image, old: Option<&Position>, seed: Option<&Board>) -> Option<Cells> {
+        if matches!(self, Photo(_)) {
+            return None;
+        }
         let n = im.w;
         if self.score(im, Rect { x: 0, y: 0, n }) < 142 {
             return None;
@@ -266,7 +290,14 @@ impl Style {
         let mut observed = [0i8; 64];
         for (i, s) in observed.iter_mut().enumerate() {
             let mut count = 0i32;
-            for v in rows {
+            // Heads from the next rank overlap the lower half of an
+            // empty square. Only the front rank has no such occluders.
+            let samples = if self == Marble && i < 56 {
+                [0.30, 0.36, 0.41, 0.47]
+            } else {
+                rows
+            };
+            for v in samples {
                 for u in [0.31, 0.4, 0.5, 0.6, 0.69] {
                     let (x, y) =
                         self.point(n, ((i % 8) as f32 + u) / 8., ((i / 8) as f32 + v) / 8.);
@@ -938,6 +969,9 @@ pub fn detect(im: &Image) -> Vec<(Rect, Style)> {
             *r = align_slate(im, *r)
         }
     }
+    if found.is_empty() {
+        found.extend(photo::find(im));
+    }
     found
 }
 // Search around a checker intersection at the board centre, then fit scale
@@ -1511,3 +1545,29 @@ fn slate_overlapping_heads() {
 #[cfg(test)]
 #[path = "screenshot_tests.rs"]
 mod screenshot_tests;
+
+#[test]
+fn marble_pawn_sequences() {
+    for flip in [false, true] {
+        for reply in ["g8f6", "f7f6"] {
+            let mut board = Board::default();
+            for mv in ["d2d4", reply, "g2g4", "a7a6"] {
+                let old = Position {
+                    a: cells(&board),
+                    flip,
+                    boards: vec![board.clone()],
+                };
+                board.play(mv.parse().unwrap());
+                let mut raw = cells(&board);
+                if flip {
+                    raw.reverse();
+                }
+                let observed = raw.map(side);
+                assert_eq!(resolve(observed, Some(&old), None), Some(raw));
+                let next = Position::read(raw, Some(&old), None).unwrap();
+                assert_eq!(next.boards, vec![board.clone()]);
+                assert_eq!(next.flip, flip);
+            }
+        }
+    }
+}

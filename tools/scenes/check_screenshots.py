@@ -65,12 +65,32 @@ def save(folder, case, frame, flip):
     frame.tofile(folder / "screen.rgb")
 
 
+def pairs(folder):
+    images = {
+        p
+        for p in folder.iterdir()
+        if p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")
+    }
+    for label in sorted(folder.glob("*.json")):
+        case = json.loads(label.read_text(encoding="utf-8"))
+        if "image" not in case:
+            if folder != DATA or "render" not in case:
+                raise ValueError(f"{label}: missing image")
+            yield label, case, None
+            continue
+        path = folder / case["image"]
+        if path not in images or path.with_suffix(".json") != label:
+            raise ValueError(f"{label}: expected matching image, got {path}")
+        images.remove(path)
+        yield label, case, path
+    if images:
+        raise ValueError(f"Missing JSON for {sorted(images)}")
+
+
 def prepare_photos(folder):
     photos = DATA / "perspective"
-    labels = json.loads((DATA / "perspective.json").read_text())
-    if not labels or set(labels) != {p.name for p in photos.iterdir() if p.is_file()}:
-        raise ValueError("Photo files and perspective.json must match")
-    for name, (size, corners) in labels.items():
+    for label, case, path in pairs(photos):
+        name, size, corners = path.name, case["size"], case["corners"]
         frame = cv2.imread(str(photos / name))
         if (
             frame is None
@@ -81,32 +101,37 @@ def prepare_photos(folder):
         with (folder / name).open("wb") as file:
             np.array([size, *corners], dtype="<i4").tofile(file)
             cv2.cvtColor(frame, cv2.COLOR_BGR2RGB).tofile(file)
+        # Recheck at another zoom and offset without changing the source files.
+        small = cv2.resize(frame, None, fx=0.8, fy=0.8, interpolation=cv2.INTER_AREA)
+        padded = cv2.copyMakeBorder(
+            small, 32, 15, 51, 24, cv2.BORDER_CONSTANT, value=(40, 40, 40)
+        )
+        projected = np.rint(np.array(corners) * 0.8 + [51, 32])
+        with (folder / ("scaled-" + name)).open("wb") as file:
+            np.array([padded.shape[1::-1], *projected], dtype="<i4").tofile(file)
+            cv2.cvtColor(padded, cv2.COLOR_BGR2RGB).tofile(file)
 
 
 with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as photos:
     prepare_photos(Path(photos))
     renderer = Renderer()
-    cases = json.loads((DATA / "cases.json").read_text())
-    for name, case in cases.items():
+    for label, case, path in pairs(DATA):
         if "render" in case:
             for flip in (False, True):
                 save(
-                    Path(tmp) / f"{name}-render-{int(flip)}",
+                    Path(tmp) / f"{label.stem}-render-{int(flip)}",
                     case,
                     scene(renderer, case, flip),
                     flip,
                 )
-        elif not any(
-            (DATA / (name + ext)).exists() for ext in (".png", ".jpg", ".jpeg")
-        ):
-            raise FileNotFoundError(name)
-    for path in DATA.iterdir():
-        if path.suffix.lower() in (".png", ".jpg", ".jpeg"):
-            case = cases[path.stem]
+        if path is not None:
+            frame = cv2.imread(str(path))
+            if frame is None:
+                raise ValueError(f"Cannot read {path}")
             save(
                 Path(tmp) / path.name,
                 case,
-                cv2.cvtColor(cv2.imread(str(path)), cv2.COLOR_BGR2RGB),
+                cv2.cvtColor(frame, cv2.COLOR_BGR2RGB),
                 case.get("flip", False),
             )
     subprocess.run(

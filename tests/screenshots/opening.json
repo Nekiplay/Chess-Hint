@@ -1,0 +1,15 @@
+{
+  "render": [
+    1015,
+    824
+  ],
+  "style": "Slate",
+  "rect": [
+    88,
+    80,
+    843
+  ],
+  "fen": "r1bqkb1r/ppp1pppp/2n2n2/3p4/2P3P1/4P3/PP1P1P1P/RNBQKBNR w KQkq - 0 4",
+  "last": "g8f6",
+  "before": "r1bqkbnr/ppp1pppp/2n5/3p4/2P3P1/4P3/PP1P1P1P/RNBQKBNR b KQkq - 0 3"
+}

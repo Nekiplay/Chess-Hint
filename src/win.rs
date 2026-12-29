@@ -425,7 +425,15 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                     || s.style
                         .map_or_else(|| frame.score(region) >= 8, |t| t.visible(&frame, region))
                 {
-                    last_visible = now
+                    last_visible = now;
+                    if matches!(s.style, Some(crate::perspective::Style::Photo(_)))
+                        && !s.status.starts_with("Доска найдена")
+                    {
+                        s.pos = None;
+                        s.hints.clear();
+                        s.status = "Доска найдена. Расстановка не подтверждена".into();
+                        publish(&shared, &s);
+                    }
                 }
                 // Some desktop capture paths include our own layered window.
                 // Compare only unobstructed pixels until the underlying board moves.
@@ -945,7 +953,7 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
             dc,
             left + 18,
             top + 14,
-            "ChessHint   /   4.6.5",
+            "ChessHint   /   4.6.6",
             0x91f78c,
             23,
         );

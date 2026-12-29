@@ -1,0 +1,12 @@
+{
+  "image": "com-g2g4.png",
+  "style": "Marble",
+  "rect": [
+    43,
+    54,
+    439
+  ],
+  "fen": "rnbqkb1r/pppppppp/5n2/8/3P2P1/8/PPP1PP1P/RNBQKBNR b KQkq - 0 2",
+  "before": "rnbqkb1r/pppppppp/5n2/8/3P4/8/PPP1PPPP/RNBQKBNR w KQkq - 1 2",
+  "last": "g2g4"
+}
