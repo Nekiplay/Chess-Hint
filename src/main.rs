@@ -9,7 +9,12 @@ mod vision;
 mod win;
 
 fn main() {
-    if std::env::args_os().skip(1).any(|arg| arg == "--study") {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.iter().any(|arg| arg == "--study-menu") {
+        study::run_menu(args.iter().any(|arg| arg == "training"));
+        return;
+    }
+    if args.iter().any(|arg| arg == "--study") {
         study::run();
         return;
     }
