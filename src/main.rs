@@ -3,14 +3,18 @@
 mod engine;
 mod perspective;
 mod position;
+mod study;
 mod vision;
 #[cfg(windows)]
 mod win;
-#[cfg(windows)]
+
 fn main() {
-    win::run()
-}
-#[cfg(not(windows))]
-fn main() {
-    eprintln!("ChessHint desktop requires Windows 10 2004 or later.");
+    if std::env::args_os().skip(1).any(|arg| arg == "--study") {
+        study::run();
+        return;
+    }
+    #[cfg(windows)]
+    win::run();
+    #[cfg(not(windows))]
+    study::run();
 }
