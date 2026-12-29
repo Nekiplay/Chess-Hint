@@ -118,6 +118,35 @@ impl Style {
             _ => 0,
         }
     }
+    pub fn visible(self, im: &Image, r: Rect) -> bool {
+        self.score(im, r) >= 124
+    }
+    // A rescan may find a slightly shifted grid or a different projection.
+    // Keep a confirmed fit unless the replacement has stronger evidence.
+    pub fn retain(
+        self,
+        im: &Image,
+        old: Rect,
+        new: Rect,
+        style: Option<Style>,
+        stale: bool,
+    ) -> bool {
+        let prior = self.score(im, old);
+        if prior < 142 {
+            return false;
+        }
+        let Some(next) = style else {
+            return !stale || prior >= 175;
+        };
+        let tolerance = (old.n / 75).max(3) as u32;
+        let small = old.x.abs_diff(new.x) <= tolerance
+            && old.y.abs_diff(new.y) <= tolerance
+            && old.n.abs_diff(new.n) <= tolerance;
+        if !stale && (!small || self != next) && prior >= 175 {
+            return true;
+        }
+        next.score(im, new) <= prior + if stale { 0 } else { 16 }
+    }
     fn score(self, im: &Image, r: Rect) -> i32 {
         if r.x < 0 || r.y < 0 || r.x + r.n > im.w || r.y + self.height(r.n) > im.h {
             return 0;
@@ -636,7 +665,7 @@ pub fn detect(im: &Image) -> Vec<(Rect, Style)> {
                 }
                 let d = x - last[j];
                 last[j] = x;
-                if d < 22 || d > im.w / 6 {
+                if d < 16 || d > im.w / 6 {
                     continue;
                 }
                 let ratio = style.params().0;
@@ -687,7 +716,7 @@ pub fn detect(im: &Image) -> Vec<(Rect, Style)> {
 // and offset against many independent squares, not the grain at one edge.
 fn fit(im: &Image, style: Style, cx: i32, cy: i32) -> Option<(i32, Rect)> {
     let mut best = (0, Rect::default());
-    let mut n = 190;
+    let mut n = 160;
     let max = im.w.min((im.h as f32 / style.params().1) as i32);
     let mut probe = |n: i32, x: i32, y: i32| {
         let (dx, dy) = style.point(n, 0.5, 0.5);
@@ -1019,5 +1048,96 @@ fn rendered_scenes() {
             64 * count
         );
         assert!(count >= 20 && hits > count * 59);
+    }
+}
+
+#[test]
+fn resize_and_rescan() {
+    for (style, colors) in [
+        (Slate, [0xebdfda, 0x5e5c6c, 0xbda77b, 0x181818]),
+        (Marble, [0xeaf0d4, 0xa0afa7, 0xcba977, 0x493333]),
+    ] {
+        let mut old = None;
+        let mut position = None;
+        let mut board = Board::default();
+        for (n, m) in [
+            (843, ""),
+            (438, "e2e4"),
+            (256, "d7d5"),
+            (192, "g1f3"),
+            (640, "g8f6"),
+            (1024, "e4d5"),
+        ] {
+            if !m.is_empty() {
+                board.play(m.parse().unwrap())
+            }
+            let h = style.height(n);
+            let r = Rect { x: 12, y: 14, n };
+            let mut im = Image {
+                w: 1090,
+                h: 850,
+                pixels: vec![0x272727; 1090 * 850],
+            };
+            let layout = cells(&board);
+            for y in 0..h {
+                for x in 0..n {
+                    if let Some(s) = style.square(r, x + r.x, y + r.y, false) {
+                        let i = s as usize ^ 56;
+                        let (u, v) = style.point(
+                            n,
+                            ((i % 8) as f32 + 0.5) / 8.,
+                            ((i / 8) as f32 + 0.5) / 8.,
+                        );
+                        let c = if layout[i] != b'.'
+                            && (x - u).abs() <= n / 36
+                            && (y - v).abs() <= h / 28
+                        {
+                            if layout[i].is_ascii_uppercase() {
+                                2
+                            } else {
+                                3
+                            }
+                        } else {
+                            (i % 8 + i / 8) % 2
+                        };
+                        im.pixels[((y + r.y) * im.w + x + r.x) as usize] = colors[c]
+                    }
+                }
+            }
+            let candidates = detect(&im);
+            let q = candidates
+                .iter()
+                .find(|(q, t)| *t == style && q.n.abs_diff(n) < 14)
+                .unwrap_or_else(|| panic!("{style:?} {n} {candidates:?}"))
+                .0;
+            if let Some(prev) = old {
+                assert!(!style.retain(&im, prev, q, Some(style), false))
+            }
+            assert!(style.retain(
+                &im,
+                r,
+                Rect {
+                    x: 14,
+                    n: n + 2,
+                    ..r
+                },
+                Some(style),
+                false
+            ));
+            assert!(style.visible(&im, r));
+            let crop = Image {
+                w: q.n,
+                h: style.height(q.n),
+                pixels: (0..style.height(q.n))
+                    .flat_map(|y| (0..q.n).map(move |x| (q.x + x, q.y + y)))
+                    .map(|(x, y)| im.at(x, y))
+                    .collect(),
+            };
+            let raw = style.read(&crop, position.as_ref(), None);
+            assert_eq!(raw, Some(layout), "{style:?} {n} {q:?}");
+            position = Position::read(raw.unwrap(), position.as_ref(), None);
+            assert_eq!(position.as_ref().unwrap().boards, vec![board.clone()]);
+            old = Some(q);
+        }
     }
 }

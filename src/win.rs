@@ -154,12 +154,12 @@ fn desktop() -> (i32, i32, i32, i32) {
     }
 }
 // Follow the native game/browser window across minimization and resizing.
-fn owner(r: Rect) -> HWND {
+fn owner(r: Rect, style: Option<crate::perspective::Style>) -> HWND {
     unsafe {
         GetAncestor(
             WindowFromPoint(POINT {
                 x: r.x + r.n / 2,
-                y: r.y + r.n / 2,
+                y: r.y + style.map_or(r.n, |t| t.height(r.n)) / 2,
             }),
             GA_ROOT,
         )
@@ -317,22 +317,45 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                     r.x += x;
                     r.y += y
                 }
+                let profile = |r: Rect| projected.iter().find(|(q, _)| *q == r).map(|p| p.1);
+                let local = |r: Rect| Rect {
+                    x: r.x - x,
+                    y: r.y - y,
+                    ..r
+                };
                 let requested = pick.take();
                 let restoring = recovery.history.is_some() && s.pos.is_none();
                 if requested.is_none() && restoring && !recovery.host.is_null() {
-                    boxes.retain(|&r| owner(r) == recovery.host);
+                    boxes.retain(|&r| owner(r, profile(r)) == recovery.host);
                 }
                 let chosen = if let Some((mx, my)) = requested {
                     boxes
                         .iter()
-                        .find(|r| mx >= r.x && my >= r.y && mx < r.x + r.n && my < r.y + r.n)
+                        .find(|r| {
+                            mx >= r.x
+                                && my >= r.y
+                                && mx < r.x + r.n
+                                && my < r.y + profile(**r).map_or(r.n, |t| t.height(r.n))
+                        })
                         .copied()
                 } else {
-                    s.area
-                        .locate(
-                            &boxes,
-                            restoring || last_seen.elapsed() > Duration::from_secs(1),
-                        )
+                    let resized = if s.style.is_some()
+                        && last_visible.elapsed() > Duration::from_millis(220)
+                    {
+                        boxes.iter().copied().find(|&r| {
+                            profile(r) == s.style
+                                && (recovery.host.is_null() || owner(r, s.style) == recovery.host)
+                        })
+                    } else {
+                        None
+                    };
+                    resized
+                        .or_else(|| {
+                            s.area.locate(
+                                &boxes,
+                                restoring || last_seen.elapsed() > Duration::from_secs(1),
+                            )
+                        })
                         .or_else(|| {
                             if restoring {
                                 boxes.first().copied()
@@ -342,12 +365,20 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                         })
                 };
                 if let Some(area) = chosen {
-                    let jitter = s.pos.is_some()
+                    let next = profile(area);
+                    let retain = s.pos.is_some()
+                        && s.style.is_some_and(|t| {
+                            t.retain(&full, local(s.area), local(area), next, s.stale)
+                        });
+                    let jitter = next == s.style
+                        && s.pos.is_some()
                         && !s.stale
                         && area.n == s.area.n
                         && area.x.abs_diff(s.area.x) <= 1
                         && area.y.abs_diff(s.area.y) <= 1;
-                    if requested.is_some() || (area != s.area && !jitter) {
+                    if requested.is_some()
+                        || ((area != s.area || next != s.style) && !jitter && !retain)
+                    {
                         if requested.is_some() || !area.near(s.area) {
                             if requested.is_some() {
                                 recovery = Recovery::default();
@@ -355,13 +386,13 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                                 s.hints.clear();
                             } else {
                                 recovery.detach(&mut s);
-                                recovery.host = owner(area);
+                                recovery.host = owner(area, next);
                             }
                             key += 1;
                             force = None;
                         }
                         clean = None;
-                        s.style = projected.iter().find(|(r, _)| *r == area).map(|p| p.1);
+                        s.style = next;
                         s.area = area;
                         previous = None;
                         last_seen = now;
@@ -376,7 +407,9 @@ fn track(shared: Shared, commands: Receiver<Action>) {
             }
         }
         let r = s.area;
-        if r.n > 0 && (s.pos.is_some() || recovery.host.is_null() || owner(r) == recovery.host) {
+        if r.n > 0
+            && (s.pos.is_some() || recovery.host.is_null() || owner(r, s.style) == recovery.host)
+        {
             if let Some(frame) = grab(r.x, r.y, r.n, s.style.map_or(r.n, |t| t.height(r.n))) {
                 let region = Rect { x: 0, y: 0, n: r.n };
                 let sample = match s.style {
@@ -387,7 +420,10 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                     ),
                     None => frame.read(region),
                 };
-                if sample.is_some() || frame.score(region) >= 8 {
+                if sample.is_some()
+                    || s.style
+                        .map_or_else(|| frame.score(region) >= 8, |t| t.visible(&frame, region))
+                {
                     last_visible = now
                 }
                 // Some desktop capture paths include our own layered window.
@@ -476,7 +512,7 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                             crate::studio::record(s.pos.as_ref().or(recovery.history.as_ref()), &p);
                             recovery.history = None;
                             if recovery.host.is_null() {
-                                recovery.host = owner(r);
+                                recovery.host = owner(r, s.style);
                             }
                             s.pos = Some(p);
                             s.hints.clear();
@@ -875,7 +911,7 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
             dc,
             left + 18,
             top + 14,
-            "ChessHint   /   4.6.1",
+            "ChessHint   /   4.6.2",
             0x91f78c,
             23,
         );
