@@ -10,6 +10,9 @@ pub enum Style {
     Marble,
     Wood,
     Mono,
+    Front,
+    Side,
+    Diagonal,
 }
 use Style::*;
 impl Style {
@@ -19,12 +22,23 @@ impl Style {
             Marble => (0.71, 0.654),
             Wood => (0.908, 0.843),
             Mono => (1., 1.),
+            Front => (0.53, 0.611),
+            Side => (0.472, 0.53),
+            Diagonal => (1., 0.828),
         }
     }
     pub fn height(self, n: i32) -> i32 {
         (n as f32 * self.params().1).round() as i32
     }
     pub fn point(self, n: i32, u: f32, v: f32) -> (i32, i32) {
+        if self == Diagonal {
+            let k = n as f32 / (1. - 0.18834 * u - 0.27298 * v);
+            return (
+                ((0.32306 * u - 0.488604 * v + 0.488604) * k).round() as i32,
+                ((0.20349 * u + 0.24234 * v) * k).round() as i32,
+            );
+        }
+        let (u, v) = if self == Side { (v, 1. - u) } else { (u, v) };
         let (a, h) = self.params();
         let z = a / (1. - v * (1. - a));
         let w = n as f32;
@@ -39,6 +53,19 @@ impl Style {
         let z = a + t * (1. - a);
         let u = 0.5 + ((x - r.x) as f32 / r.n as f32 - 0.5) / z;
         let v = t / z;
+        let (u, v) = match self {
+            Side => (1. - v, u),
+            Diagonal => {
+                let x = (x - r.x) as f32 / r.n as f32;
+                let y = (y - r.y) as f32 / r.n as f32;
+                let z = 1.028 - 0.057305 * x + 1.042416 * y;
+                (
+                    (1.40181 * x + 2.05479 * y - 0.68493) / z,
+                    (-1.1771 * x + 2.40101 * y + 0.57513) / z,
+                )
+            }
+            _ => (u, v),
+        };
         if !(0.0..1.).contains(&u) || !(0.0..1.).contains(&v) {
             return None;
         }
@@ -58,6 +85,8 @@ impl Style {
             Marble if g > 210 && g - b > 10 && g >= r - 4 => 1,
             Wood if r > 205 && r - g > 32 && g - b > 30 => 1,
             Wood if (101..204).contains(&r) && r - g > 38 && g - b > 19 => -1,
+            Front | Side | Diagonal if g >= 209 && b >= 172 => 1,
+            Front | Side | Diagonal if g < 204 && r >= g + 5 && r - b < 93 => -1,
             Mono if r.max(g).max(b) < 20 => -1,
             Mono if r.min(g).min(b) > 246 => 1,
             _ => 0,
@@ -70,8 +99,14 @@ impl Style {
             Slate if r - b > 21 && r > 110 => 1,
             Marble if g < 103 && b < 108 && r < 140 => -1,
             Marble if r - b > 30 && r > 135 && r > g + 5 => 1,
-            Wood if r < 127 && g < 86 && r - b < 79 => -1,
-            Wood if r > 187 && g > 153 && r - g < 44 => 1,
+            Wood if r < 125 && g < 88 && r - g < 44 => -1,
+            Wood if r > 187 && g > 153 && r - g < 42 && b > 134 => 1,
+            Front | Side | Diagonal if r < 73 && g < 74 && b < 85 && r - b < 20 => -1,
+            Front | Side | Diagonal
+                if r - b > 33 && g - b > 11 && r - g < 69 && r > 83 && b < 216 =>
+            {
+                1
+            }
             Mono if (30..133).contains(&g) => -1,
             Mono if (151..245).contains(&g) => 1,
             _ => 0,
@@ -81,6 +116,9 @@ impl Style {
         if r.x < 0 || r.y < 0 || r.x + r.n > im.w || r.y + self.height(r.n) > im.h {
             return 0;
         }
+        if matches!(self, Front | Side | Diagonal) {
+            return self.middle(im, r);
+        }
         let mut hits = 0;
         for i in 0..64 {
             for (u, v) in [(0.08, 0.16), (0.92, 0.84), (0.08, 0.84), (0.92, 0.16)] {
@@ -89,6 +127,24 @@ impl Style {
                     == if (i / 8 + i % 8) % 2 == 0 { 1 } else { -1 }
                 {
                     hits += 1
+                }
+            }
+        }
+        hits
+    }
+    // The rear and front ranks are often completely hidden by tall pieces.
+    fn middle(self, im: &Image, r: Rect) -> i32 {
+        let mut hits = 0;
+        for row in 2..6 {
+            for col in 0..8 {
+                let target = if (row + col) % 2 == 0 { 1 } else { -1 };
+                for u in [0.061, 0.939] {
+                    for v in [0.083, 0.917] {
+                        let (x, y) = self.point(r.n, (col as f32 + u) / 8., (row as f32 + v) / 8.);
+                        if self.tile(im.at(r.x + x, r.y + y)) == target {
+                            hits += 2
+                        }
+                    }
                 }
             }
         }
@@ -182,11 +238,86 @@ fn resolve(obs: [i8; 64], old: Option<&Position>, seed: Option<&Board>) -> Optio
             });
         }
     }
+    if (error > 0 || ambiguous) && obs.iter().filter(|&&c| c != 0).count() == 32 {
+        if let Some((a, _)) = opening(obs) {
+            return Some(a);
+        }
+    }
     if ambiguous {
         None
     } else {
         best
     }
+}
+// Only expand opening moves whose origin was vacated and destination is
+// occupied by the mover. Keep the actual board to recover turn and rights.
+fn opening(obs: [i8; 64]) -> Option<(Cells, Board)> {
+    fn walk(b: &Board, obs: &[i8; 64], left: usize, out: &mut Option<Board>, ambiguous: &mut bool) {
+        if left == 0 {
+            if cells(b).map(side) == *obs {
+                if out.as_ref().is_some_and(|p| cells(p) != cells(b)) {
+                    *ambiguous = true
+                } else {
+                    *out = Some(b.clone())
+                }
+            }
+            return;
+        }
+        let color = if b.side_to_move() == cozy_chess::Color::White {
+            1
+        } else {
+            -1
+        };
+        b.generate_moves(|moves| {
+            for m in moves {
+                if obs[m.from as usize ^ 56] != 0 || obs[m.to as usize ^ 56] != color {
+                    continue;
+                }
+                let mut next = b.clone();
+                next.play_unchecked(m);
+                walk(&next, obs, left - 1, out, ambiguous);
+            }
+            *ambiguous
+        });
+    }
+    for flip in [false, true] {
+        let mut view = obs;
+        if flip {
+            view.reverse()
+        }
+        let start = Board::default();
+        let depth = cells(&start)
+            .iter()
+            .zip(view)
+            .filter(|(p, c)| **p != b'.' && *c == 0)
+            .count();
+        if !(3..=4).contains(&depth) {
+            continue;
+        }
+        let mut out = None;
+        let mut ambiguous = false;
+        walk(&start, &view, depth, &mut out, &mut ambiguous);
+        if let Some(b) = out.filter(|_| !ambiguous) {
+            let mut a = cells(&b);
+            if flip {
+                a.reverse()
+            }
+            return Some((a, b));
+        }
+    }
+    None
+}
+fn side(p: u8) -> i8 {
+    match p {
+        b'.' => 0,
+        b'A'..=b'Z' => 1,
+        _ => -1,
+    }
+}
+pub fn opening_board(a: Cells) -> Option<Board> {
+    opening(a.map(side))
+        .filter(|(raw, _)| *raw == a)
+        .map(|(_, b)| b)
 }
 // Each pair of adjacent checkerboard intersections can be on the middle
 // rank. Validate the whole projected grid before accepting that hypothesis.
@@ -251,14 +382,136 @@ pub fn detect(im: &Image) -> Vec<(Rect, Style)> {
             }
         }
     }
+    camera_boards(im, &mut found);
     found
 }
+// Search around a checker intersection at the board centre, then fit scale
+// and offset against many independent squares, not the grain at one edge.
+fn fit(im: &Image, style: Style, cx: i32, cy: i32) -> Option<(i32, Rect)> {
+    let mut best = (0, Rect::default());
+    let mut n = 190;
+    let max = im.w.min((im.h as f32 / style.params().1) as i32);
+    let mut probe = |n: i32, x: i32, y: i32| {
+        let (dx, dy) = style.point(n, 0.5, 0.5);
+        let r = Rect {
+            x: x - dx,
+            y: y - dy,
+            n,
+        };
+        if r.x < 0 || r.y < 0 || r.x + n > im.w || r.y + style.height(n) > im.h {
+            return;
+        }
+        let mut good = 0;
+        for (i, j) in [
+            (1, 2),
+            (6, 2),
+            (1, 5),
+            (6, 5),
+            (2, 3),
+            (5, 3),
+            (2, 4),
+            (5, 4),
+        ] {
+            let (a, b) = style.point(n, (i as f32 + 0.5) / 8., (j as f32 + 0.5) / 8.);
+            if style.tile(im.at(r.x + a, r.y + b)) == if (i + j) % 2 == 0 { 1 } else { -1 } {
+                good += 1
+            }
+        }
+        if good < 5 {
+            return;
+        }
+        let s = style.score(im, r);
+        if s > best.0 {
+            best = (s, r)
+        }
+    };
+    while n <= max {
+        probe(n, cx, cy);
+        n += (n / 35).max(3)
+    }
+    probe(max, cx, cy);
+    if best.0 < 160 {
+        return None;
+    }
+    let width = best.1.n;
+    for w in (width - width / 28..=width + width / 28).step_by(2) {
+        let (dx, dy) = style.point(w, 0.5, 0.5);
+        for x in [-2, 0, 2] {
+            for y in [-2, 0, 2] {
+                let r = Rect {
+                    x: cx + x - dx,
+                    y: cy + y - dy,
+                    n: w,
+                };
+                let score = style.score(im, r);
+                if score > best.0 || (score == best.0 && x == 0 && y == 0 && w.abs_diff(width) < 3)
+                {
+                    best = (score, r)
+                }
+            }
+        }
+    }
+    (best.0 >= 181).then_some(best)
+}
+fn camera_boards(im: &Image, found: &mut Vec<(Rect, Style)>) {
+    let mut hits = Vec::new();
+    for y in (5..im.h - 5).step_by(2) {
+        for x in (5..im.w - 5).step_by(2) {
+            let g = |dx, dy| ((im.at(x + dx, y + dy) >> 8) & 255) as i32;
+            let cross = |a: i32, b: i32, c: i32, d: i32| a.min(b) - c.max(d) > 55;
+            let diag = cross(g(0, -5), g(0, 5), g(-5, 0), g(5, 0));
+            let a = g(-4, -4);
+            let b = g(4, 4);
+            let c = g(-4, 4);
+            let d = g(4, -4);
+            if !diag && !cross(a, b, c, d) && !cross(c, d, a, b) {
+                continue;
+            }
+            if hits
+                .iter()
+                .rev()
+                .take(20)
+                .any(|&(px, py)| x.abs_diff(px) < 7 && y.abs_diff(py) < 7)
+            {
+                continue;
+            }
+            hits.push((x, y));
+            let styles: &[Style] = if diag {
+                &[Diagonal]
+            } else if a > c {
+                &[Front, Wood, Slate]
+            } else {
+                &[Side]
+            };
+            for &t in styles {
+                if let Some((score, r)) = fit(im, t, x, y) {
+                    if let Some(idx) = found.iter().position(|(q, _)| {
+                        q.near(r)
+                            || (q.x.abs_diff(r.x) < r.n as u32 / 2
+                                && q.y.abs_diff(r.y) < r.n as u32 / 3)
+                    }) {
+                        let (q, prev) = found[idx];
+                        if score > prev.score(im, q) {
+                            found[idx] = (r, t)
+                        }
+                    } else {
+                        found.push((r, t))
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn projected_boards() {
     for (t, n, col) in [
         (Slate, 843, [0xebdfda, 0x5e5c6c, 0xbda77b, 0x181818]),
         (Marble, 438, [0xeaf0d4, 0xa0afa7, 0xcba977, 0x493333]),
         (Wood, 627, [0xffbf78, 0x904821, 0xffefce, 0x482f24]),
+        (Front, 1066, [0xfffbf2, 0x855f55, 0xd3a870, 0x19171c]),
+        (Side, 1144, [0xfffbf2, 0x855f55, 0xd3a870, 0x19171c]),
+        (Diagonal, 702, [0xfffbf2, 0x855f55, 0xd3a870, 0x19171c]),
         (Mono, 708, [0xffffff, 0, 0xdddddd, 0x444444]),
     ] {
         let h = t.height(n);
@@ -272,13 +525,18 @@ fn projected_boards() {
             for x in 0..n {
                 if let Some(s) = t.square(r, x, y, false) {
                     let i = s as usize ^ 56;
-                    im.pixels[(y * n + x) as usize] = col[(i / 8 + i % 8) % 2];
+                    let mut pixel = col[(i / 8 + i % 8) % 2];
+                    if t == Wood {
+                        let grain = ((x * 431 + y / 6 * 73) % 31 - 15) * 0x101;
+                        pixel = (pixel as i32 + grain) as u32;
+                    }
+                    im.pixels[(y * n + x) as usize] = pixel;
                 }
             }
         }
         let mut b = Board::default();
         let mut prev = None;
-        for mv in ["", "d2d4", "d7d5"] {
+        for mv in ["", "d2d4", "e7e6", "g1f3", "g8f6"] {
             if !mv.is_empty() {
                 b.play(mv.parse().unwrap())
             }
@@ -292,10 +550,25 @@ fn projected_boards() {
                     continue;
                 }
                 let (cx, cy) = t.point(n, ((i % 8) as f32 + 0.5) / 8., ((i / 8) as f32 + 0.5) / 8.);
-                for y in cy - h / 30..cy + h / 30 {
-                    for x in cx - n / 34..cx + n / 34 {
+                for y in (cy - h / 30).max(0)..(cy + h / 30).min(h) {
+                    for x in (cx - n / 34).max(0)..(cx + n / 34).min(n) {
                         frame.pixels[(y * n + x) as usize] =
                             col[if p.is_ascii_uppercase() { 2 } else { 3 }];
+                    }
+                }
+            }
+            if mv == "g8f6" && t == Slate {
+                for (file, row) in [(6., 0.), (5., 2.)] {
+                    for i in 0..200 {
+                        let u = i as f32 / 200.;
+                        for (dx, dy) in [(u, 0.), (0., u), (1., u), (u, 1.)] {
+                            let (x, y) = t.point(n, (file + dx) / 8., (row + dy) / 8.);
+                            for py in y..y + 3 {
+                                for px in x..x + 3 {
+                                    frame.pixels[(py * n + px) as usize] = 0xffff00;
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -327,6 +600,13 @@ fn projected_boards() {
             };
             let a = t.read(&crop, prev.as_ref(), None);
             assert_eq!(a, Some(cells(&b)), "{t:?}");
+            if mv == "g8f6" {
+                assert_eq!(t.read(&crop, None, None), Some(cells(&b)));
+                assert_eq!(
+                    opening_board(cells(&b)).unwrap().side_to_move(),
+                    b.side_to_move()
+                );
+            }
             prev = Position::read(a.unwrap(), prev.as_ref(), None);
         }
     }

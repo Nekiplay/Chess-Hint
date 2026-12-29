@@ -423,6 +423,10 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                                     seed.as_ref().filter(|b| crate::position::cells(b) == p.a)
                                 {
                                     p.boards = vec![b.clone()]
+                                } else if p.boards.len() == 2 {
+                                    if let Some(b) = crate::perspective::opening_board(p.a) {
+                                        p.boards = vec![b]
+                                    }
                                 }
                             } else if p.boards.len() == 2 {
                                 if let Some(side) = frame.pawn_turn(region, &p.a, p.flip) {
@@ -742,7 +746,7 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
         let brush = CreateSolidBrush(0x241d19);
         FillRect(dc, &bounds, brush);
         DeleteObject(brush);
-        text(dc, left + 18, top + 14, "ChessHint   /   4.4", 0x91f78c, 23);
+        text(dc, left + 18, top + 14, "ChessHint   /   4.5", 0x91f78c, 23);
         let state = if s.status.is_empty() {
             format!("{} × {} px", r.n, r.n)
         } else {
