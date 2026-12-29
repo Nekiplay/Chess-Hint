@@ -692,3 +692,76 @@ mod tests {
         assert!(old.near(found[0]));
     }
 }
+
+// A pawn in transit can produce the same legal one-step move for several
+// frames. Compare pixels against a fixed reference to catch slow movement too.
+pub struct Settling {
+    cells: [u8; 64],
+    frame: Image,
+    since: std::time::Instant,
+    samples: u8,
+}
+
+impl Settling {
+    pub fn ready(
+        state: &mut Option<Self>,
+        cells: [u8; 64],
+        frame: &Image,
+        now: std::time::Instant,
+    ) -> bool {
+        if let Some(s) = state {
+            if s.cells == cells && !frame.board_changed(&s.frame) {
+                s.samples = s.samples.saturating_add(1);
+                return s.samples >= 3
+                    && now.duration_since(s.since) >= std::time::Duration::from_millis(150);
+            }
+        }
+        *state = Some(Self {
+            cells,
+            frame: Image {
+                w: frame.w,
+                h: frame.h,
+                pixels: frame.pixels.clone(),
+            },
+            since: now,
+            samples: 1,
+        });
+        false
+    }
+}
+
+#[test]
+fn moving_pawn_does_not_commit_a_short_move() {
+    use std::time::{Duration, Instant};
+    let now = Instant::now();
+    for flip in [false, true] {
+        let mut state = None;
+        let mut frame = Image {
+            w: 400,
+            h: 400,
+            pixels: vec![0x927c53; 160000],
+        };
+        let mut tick = |ms, y, uci: &str| {
+            let mut board = cozy_chess::Board::default();
+            board.play(uci.parse().unwrap());
+            let mut a = crate::position::cells(&board);
+            if flip {
+                a.reverse()
+            }
+            frame.pixels.fill(0x927c53);
+            for row in y..y + 20 {
+                for col in 215..235 {
+                    let i = (row * 400 + col) as usize;
+                    frame.pixels[if flip { 159999 - i } else { i }] = 0xfefefe;
+                }
+            }
+            Settling::ready(&mut state, a, &frame, now + Duration::from_millis(ms))
+        };
+        for (ms, y) in [(0, 280), (90, 270), (180, 260), (270, 250)] {
+            assert!(!tick(ms, y, "e2e3"))
+        }
+        assert!(!tick(300, 215, "e2e4"));
+        assert!(!tick(390, 215, "e2e4"));
+        assert!(tick(470, 215, "e2e4"));
+    }
+}

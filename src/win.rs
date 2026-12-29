@@ -201,7 +201,6 @@ fn track(shared: Shared, commands: Receiver<Action>) {
     let mut pick = None;
     let mut paused = false;
     let mut previous = None;
-    let mut unchanged_since = Instant::now();
     let mut released = Instant::now();
     let mut key = 0;
     let mut force = None;
@@ -457,12 +456,9 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                         publish(&shared, &s);
                     }
                 } else if let Some(raw) = sample {
-                    if previous != Some(raw) {
-                        unchanged_since = now;
-                    }
-                    if previous == Some(raw)
-                        && unchanged_since.elapsed() >= Duration::from_millis(54)
-                    {
+                    let settled =
+                        crate::vision::Settling::ready(&mut previous, raw, &frame, Instant::now());
+                    if settled {
                         let same = s.pos.as_ref().is_some_and(|p| {
                             if p.flip {
                                 p.a.iter().rev().eq(raw.iter())
@@ -541,14 +537,11 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                             publish(&shared, &s);
                         }
                     }
-                    if previous == Some(raw)
-                        && s.pos.is_none()
-                        && !s.status.starts_with("Доска найдена")
+                    if settled && s.pos.is_none() && !s.status.starts_with("Доска найдена")
                     {
                         s.status = "Доска найдена. Проверьте расстановку фигур".into();
                         publish(&shared, &s);
                     }
-                    previous = Some(raw);
                 } else {
                     previous = None
                 }
@@ -953,7 +946,7 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
             dc,
             left + 18,
             top + 14,
-            "ChessHint   /   4.6.6",
+            "ChessHint   /   4.6.7",
             0x91f78c,
             23,
         );

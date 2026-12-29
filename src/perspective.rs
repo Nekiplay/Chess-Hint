@@ -562,6 +562,11 @@ fn opening_with_last(obs: [i8; 64], marks: &[usize]) -> Option<(Cells, Board)> {
         visited: &mut HashSet<u64>,
         last: u64,
     ) {
+        // Never return a partial search as a unique match.
+        if visited.len() >= 16000 {
+            *ambiguous = true;
+            return;
+        }
         if *ambiguous || !visited.insert(b.hash()) {
             return;
         }
@@ -612,7 +617,7 @@ fn opening_with_last(obs: [i8; 64], marks: &[usize]) -> Option<(Cells, Board)> {
             .zip(view)
             .filter(|(p, c)| **p != b'.' && *c == 0)
             .count();
-        if !(3..=8).contains(&depth) {
+        if !(3..=10).contains(&depth) {
             continue;
         }
         let mut out = None;
@@ -970,7 +975,12 @@ pub fn detect(im: &Image) -> Vec<(Rect, Style)> {
         }
     }
     if found.is_empty() {
-        found.extend(photo::find(im));
+        if let Some((r, t)) = photo::find(im) {
+            // Leave a well-supported flat board to the regular 2D reader.
+            if !matches!(t, Photo(photo::Camera::Flat)) || im.score(r) < 47 {
+                found.push((r, t));
+            }
+        }
     }
     found
 }
@@ -1569,5 +1579,34 @@ fn marble_pawn_sequences() {
                 assert_eq!(next.flip, flip);
             }
         }
+    }
+}
+
+#[test]
+fn recover_after_bishop_g4() {
+    for flip in [false, true] {
+        let mut b = Board::default();
+        for m in "e2e4 c7c5 c2c4 b8c6 g1f3 e7e5 g2g3 d7d6 a2a3 c8g4".split_whitespace() {
+            let prev = Position {
+                a: cells(&b),
+                flip,
+                boards: vec![b.clone()],
+            };
+            b.play(m.parse().unwrap());
+            let mut raw = cells(&b);
+            if flip {
+                raw.reverse()
+            }
+            assert_eq!(resolve(raw.map(side), Some(&prev), None), Some(raw), "{m}");
+            let next = Position::read(raw, Some(&prev), None).unwrap();
+            assert_eq!(next.boards, vec![b.clone()]);
+        }
+        let mut raw = cells(&b);
+        if flip {
+            raw.reverse()
+        }
+        let (recovered, board) = opening(raw.map(side)).expect("cold recovery after 5...Bg4");
+        assert_eq!(recovered, raw);
+        assert_eq!(board.side_to_move(), b.side_to_move());
     }
 }

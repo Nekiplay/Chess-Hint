@@ -7,11 +7,13 @@ pub enum Camera {
     Table,
     Mobile,
     Display,
+    Flat,
 }
 use Camera::*;
 impl Camera {
     pub fn matrix(self) -> [f32; 8] {
         match self {
+            Flat => [1., 0., 0., 0., 1., 0., 0., 0.],
             Oblique => [
                 1.0547, 0.5593, -0.3483, -0.3733, 0.6383, 0.3733, 0.098, -0.1616,
             ],
@@ -30,6 +32,7 @@ impl Camera {
     }
     pub fn height(self) -> f32 {
         match self {
+            Flat => 1.,
             Oblique => 1.207,
             Table => 0.739,
             Mobile => 0.684,
@@ -77,7 +80,7 @@ pub fn score(im: &Image, r: Rect, cam: Camera) -> i32 {
 }
 pub fn find(im: &Image) -> Option<(Rect, Style)> {
     let mut best = (0, Rect::default(), Mobile);
-    for cam in [Oblique, Table, Mobile, Display] {
+    for cam in [Flat, Oblique, Table, Mobile, Display] {
         let mut n = im.w.min((im.h as f32 / cam.height()) as i32);
         let mut candidates = Vec::new();
         while n >= 200 {
@@ -134,6 +137,14 @@ pub fn find(im: &Image) -> Option<(Rect, Style)> {
             let s = (contrast(im, r.x, r.y, &probes(cam, r.n, 0.13))
                 + 2 * contrast(im, r.x, r.y, &probes(cam, r.n, 0.22)))
                 / 3;
+            // Verify that the crossings persist close to the fitted grid.
+            // A trapezoid can otherwise cover only the centre of a flat board.
+            let tight = contrast(im, r.x, r.y, &probes(cam, r.n, 0.075));
+            let s = if matches!(cam, Mobile | Flat) {
+                (s + tight) / 2
+            } else {
+                s
+            };
             if s > best.0 {
                 best = (s, r, cam)
             }
