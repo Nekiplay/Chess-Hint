@@ -479,7 +479,12 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                                 {
                                     p.boards = vec![b.clone()]
                                 } else if p.boards.len() == 2 {
-                                    if let Some(b) = crate::perspective::opening_board(p.a) {
+                                    if let Some(b) = crate::perspective::recorded_opening(
+                                        p.a,
+                                        p.flip,
+                                        &frame,
+                                        s.style.unwrap(),
+                                    ) {
                                         p.boards = vec![b]
                                     }
                                 }
@@ -940,7 +945,7 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
             dc,
             left + 18,
             top + 14,
-            "ChessHint   /   4.6.3",
+            "ChessHint   /   4.6.4",
             0x91f78c,
             23,
         );

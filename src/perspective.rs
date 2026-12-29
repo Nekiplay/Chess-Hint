@@ -507,7 +507,22 @@ fn resolve(obs: [i8; 64], old: Option<&Position>, seed: Option<&Board>) -> Optio
 // Only expand opening moves whose origin was vacated and destination is
 // occupied by the mover. Keep the actual board to recover turn and rights.
 fn opening(obs: [i8; 64]) -> Option<(Cells, Board)> {
-    fn walk(b: &Board, obs: &[i8; 64], left: usize, out: &mut Option<Board>, ambiguous: &mut bool) {
+    opening_with_last(obs, &[])
+}
+fn opening_with_last(obs: [i8; 64], marks: &[usize]) -> Option<(Cells, Board)> {
+    use std::collections::HashSet;
+    fn walk(
+        b: &Board,
+        obs: &[i8; 64],
+        left: usize,
+        out: &mut Option<Board>,
+        ambiguous: &mut bool,
+        visited: &mut HashSet<u64>,
+        last: u64,
+    ) {
+        if *ambiguous || !visited.insert(b.hash()) {
+            return;
+        }
         if left == 0 {
             if cells(b).map(side) == *obs {
                 if out.as_ref().is_some_and(|p| cells(p) != cells(b)) {
@@ -525,12 +540,21 @@ fn opening(obs: [i8; 64]) -> Option<(Cells, Board)> {
         };
         b.generate_moves(|moves| {
             for m in moves {
+                if last != 0 {
+                    let touched = m.from.bitboard().0 | m.to.bitboard().0;
+                    if (left == 1 && touched != last) || (left > 1 && touched & last != 0) {
+                        continue;
+                    }
+                }
                 if obs[m.from as usize ^ 56] != 0 || obs[m.to as usize ^ 56] != color {
                     continue;
                 }
                 let mut next = b.clone();
                 next.play_unchecked(m);
-                walk(&next, obs, left - 1, out, ambiguous);
+                walk(&next, obs, left - 1, out, ambiguous, visited, last);
+                if *ambiguous {
+                    return true;
+                }
             }
             *ambiguous
         });
@@ -546,12 +570,27 @@ fn opening(obs: [i8; 64]) -> Option<(Cells, Board)> {
             .zip(view)
             .filter(|(p, c)| **p != b'.' && *c == 0)
             .count();
-        if !(3..=4).contains(&depth) {
+        if !(3..=8).contains(&depth) {
             continue;
         }
         let mut out = None;
         let mut ambiguous = false;
-        walk(&start, &view, depth, &mut out, &mut ambiguous);
+        let last = if marks.len() == 2 {
+            marks.iter().fold(0, |mask, i| {
+                mask | (1u64 << (i ^ if flip { 7 } else { 56 }))
+            })
+        } else {
+            0
+        };
+        walk(
+            &start,
+            &view,
+            depth,
+            &mut out,
+            &mut ambiguous,
+            &mut HashSet::new(),
+            last,
+        );
         if let Some(b) = out.filter(|_| !ambiguous) {
             let mut a = cells(&b);
             if flip {
@@ -561,6 +600,24 @@ fn opening(obs: [i8; 64]) -> Option<(Cells, Board)> {
         }
     }
     None
+}
+pub fn recorded_opening(a: Cells, flip: bool, im: &Image, style: Style) -> Option<Board> {
+    if style == Slate && a.iter().filter(|&&c| c != b'.').count() == 32 {
+        let mut marks = highlights(im);
+        if flip {
+            for i in &mut marks {
+                *i = 63 - *i
+            }
+        }
+        if marks.len() == 2 {
+            if let Some((_, b)) =
+                opening_with_last(a.map(side), &marks).filter(|(raw, _)| *raw == a)
+            {
+                return Some(b);
+            }
+        }
+    }
+    opening_board(a)
 }
 fn side(p: u8) -> i8 {
     match p {
@@ -758,8 +815,8 @@ fn align_slate(im: &Image, r: Rect) -> Rect {
 fn slate_bases(im: &Image) -> [i8; 64] {
     std::array::from_fn(|i| {
         let mut votes = 0i32;
-        for v in [0.42, 0.5, 0.58, 0.66] {
-            for u in [0.34, 0.42, 0.5, 0.58, 0.66] {
+        for v in [0.36, 0.42, 0.48, 0.54] {
+            for u in [0.29, 0.34, 0.5, 0.66, 0.71] {
                 let (x, y) =
                     Slate.point(im.w, ((i % 8) as f32 + u) / 8., ((i / 8) as f32 + v) / 8.);
                 let p = im.at(x, y);
@@ -1288,7 +1345,21 @@ fn slate_overlapping_heads() {
     for flip in [false, true] {
         let mut b = Board::default();
         let mut prev = None;
-        for moves in ["", "e2e4", "d7d5", "e4d5 g8f6", "g1f3", "f6d5"] {
+        let late = "c2c4 d7d5 g2g4 b8c6 e2e3 g8f6";
+        for moves in [
+            "",
+            "e2e4",
+            "d7d5",
+            "e4d5 g8f6",
+            "g1f3",
+            "f6d5",
+            late,
+            "c4d5",
+        ] {
+            if moves == late {
+                prev = None;
+                b = Board::default();
+            }
             for m in moves.split_whitespace() {
                 b.play(m.parse().unwrap())
             }
@@ -1317,6 +1388,23 @@ fn slate_overlapping_heads() {
                             0x575461
                         };
                         im.pixels[y * 1007 + x] = c + 0x10101 * ((y - 89) / 32) as u32;
+                    }
+                }
+            }
+            if moves == late {
+                for idx in [6, 21] {
+                    let i = if flip { 63 - idx } else { idx };
+                    let j = i / 8;
+                    for y in rows[j]..rows[j + 1] {
+                        let w = (662. + 181. * (y - 89) as f32 / 639.) / 8.;
+                        let x0 = (503. + (i as f32 % 8. - 4.) * w) as usize;
+                        let x1 = x0 + w as usize;
+                        for x in x0..x1 {
+                            if y - rows[j] < 3 || rows[j + 1] - y <= 3 || x - x0 < 3 || x1 - x <= 3
+                            {
+                                im.pixels[y * 1007 + x] = 0xffff00;
+                            }
+                        }
                     }
                 }
             }
@@ -1364,12 +1452,28 @@ fn slate_overlapping_heads() {
                     .map(|(x, y)| im.at(x, y))
                     .collect(),
             };
+            if moves == late {
+                assert_eq!(slate_bases(&crop), a.map(side));
+            }
             assert_eq!(
                 Slate.read(&crop, prev.as_ref(), None),
                 Some(a),
                 "{moves} {flip} {r:?}"
             );
             prev = Position::read(a, prev.as_ref(), None);
+            if moves == late {
+                let p = prev.as_mut().unwrap();
+                let board = recorded_opening(p.a, p.flip, &crop, Slate).unwrap();
+                assert_eq!(board.side_to_move(), cozy_chess::Color::White);
+                assert_eq!(board.en_passant(), None);
+                p.boards = vec![board];
+            }
+            if moves == "c4d5" {
+                assert_eq!(
+                    prev.as_ref().unwrap().boards[0].side_to_move(),
+                    cozy_chess::Color::Black
+                )
+            }
         }
     }
 }
