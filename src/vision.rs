@@ -216,6 +216,72 @@ impl Image {
         kept.sort_by_key(|r| (self.score(*r) < 47, -r.n, r.x));
         kept
     }
+    /// Sample several points away from corner numbers and piece centres.
+    /// Only accept a pair of strongly highlighted squares with one empty
+    /// origin and a pawn on a plausible destination. Called on new positions.
+    pub fn pawn_turn(
+        &self,
+        r: Rect,
+        cells: &crate::position::Cells,
+        flip: bool,
+    ) -> Option<cozy_chess::Color> {
+        use cozy_chess::Color;
+        if !self.valid(r) {
+            return None;
+        }
+        let mut votes = [0u8; 64];
+        for (u, v) in [(9, 28), (91, 28), (9, 64), (91, 64), (11, 43)] {
+            let samples: [u32; 64] = std::array::from_fn(|i| {
+                let j = if flip { 63 - i } else { i } as i32;
+                self.at(
+                    r.x + (j % 8 * 100 + u) * r.n / 800,
+                    r.y + (j / 8 * 100 + v) * r.n / 800,
+                ) & 0xffffff
+            });
+            for parity in 0..2 {
+                let indices = (0..64).filter(|i| (i % 8 + i / 8) % 2 == parity);
+                let mut bg = [0u8; 3];
+                for (ch, median) in bg.iter_mut().enumerate() {
+                    let mut values = [0; 32];
+                    for (dst, i) in values.iter_mut().zip(indices.clone()) {
+                        *dst = samples[i].to_le_bytes()[ch];
+                    }
+                    *median = *values.select_nth_unstable(16).1;
+                }
+                for i in indices {
+                    let p = samples[i].to_le_bytes();
+                    if (0..3).any(|ch| bg[ch].abs_diff(p[ch]) >= 25) {
+                        votes[i] += 1
+                    }
+                }
+            }
+        }
+        let mut marked = (0..64).filter(|&i| votes[i] >= 4);
+        let (mut from, mut to) = (marked.next()?, marked.next()?);
+        if marked.next().is_some() {
+            return None;
+        }
+        if cells[to] == b'.' {
+            std::mem::swap(&mut from, &mut to)
+        }
+        if cells[from] != b'.' || from % 8 != to % 8 {
+            return None;
+        }
+        match cells[to] {
+            b'p' if to == from + 8
+                || (from / 8 == 1 && to == from + 16 && cells[from + 8] == b'.') =>
+            {
+                Some(Color::White)
+            }
+            b'P' if from == to + 8
+                || (from / 8 == 6 && from == to + 16 && cells[from - 8] == b'.') =>
+            {
+                Some(Color::Black)
+            }
+            _ => None,
+        }
+    }
+
     pub fn read(&self, r: Rect) -> Option<[u8; 64]> {
         if self.score(r) < 47 {
             return None;
@@ -264,7 +330,9 @@ impl Image {
                     }
                     let j = ((y / 2 * 16 + x / 2) * 2) as usize;
                     f[j] += (142 - lum).clamp(0, 85) as f32 / 340.;
-                    if red.max(g).max(b) - red.min(g).min(b) < 16 {
+                    if red.saturating_sub(b) > 95 && red.saturating_sub(g) > 12 {
+                        f[j + 1] += (lum - 78).clamp(0, 100) as f32 / 400.;
+                    } else if red.max(g).max(b) - red.min(g).min(b) < 16 {
                         f[j + 1] += (lum - 165).clamp(0, 85) as f32 / 340.;
                     }
                 }
@@ -331,6 +399,18 @@ fn fixtures() {
         let t = std::time::Instant::now();
         let got = boxes.first().and_then(|r| im.read(*r));
         read += t.elapsed();
+        if name.starts_with("border-") || name.starts_with("gold-") {
+            let pos =
+                crate::position::Position::read(got.expect("missing board"), None, None).unwrap();
+            let turn = im.pawn_turn(boxes[0], &pos.a, pos.flip);
+            if name.starts_with("border-") {
+                assert_eq!(pos.a[28], b'N');
+                assert_eq!(pos.a[18], b'n');
+                assert_eq!(turn, Some(cozy_chess::Color::White), "{name}");
+            } else {
+                assert_eq!(turn, Some(cozy_chess::Color::Black), "{name}");
+            }
+        }
         if got.as_ref().map(|a| &a[..]) == Some(&data[..64]) {
             ok += 1
         } else {
@@ -411,6 +491,38 @@ mod tests {
             }
         }
         assert_eq!(im.read(r), Some([b'.'; 64]));
+    }
+
+    #[test]
+    fn turn_requires_a_pair_of_pawn_highlights() {
+        let r = Rect { x: 0, y: 0, n: 568 };
+        let cells = *b"r.bqkbnrpppppp.p..n...p.....N...................PPPPPPPPRNBQKB.R";
+        let mut im = Image {
+            w: r.n,
+            h: r.n,
+            pixels: vec![0; r.n as usize * r.n as usize],
+        };
+        draw(&mut im, r, false);
+        assert_eq!(im.pawn_turn(r, &cells, false), None);
+        for (row, color) in [(1, 0xcd6d4d), (2, 0xf9ae90)] {
+            for y in row * 71..(row + 1) * 71 {
+                for x in 6 * 71..7 * 71 {
+                    im.pixels[y * 568 + x] = color;
+                }
+            }
+            if row == 1 {
+                assert_eq!(im.pawn_turn(r, &cells, false), None)
+            }
+        }
+        assert_eq!(
+            im.pawn_turn(r, &cells, false),
+            Some(cozy_chess::Color::White)
+        );
+        im.pixels.reverse();
+        assert_eq!(
+            im.pawn_turn(r, &cells, true),
+            Some(cozy_chess::Color::White)
+        );
     }
 
     #[test]

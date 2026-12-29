@@ -87,3 +87,45 @@ for theme in ('cburnett','merida','chessnut'):
         if col==7:cv2.putText(a,str(8-row),(x+26,y+7),cv2.FONT_HERSHEY_SIMPLEX,.24,(255,255,255,255),1,cv2.LINE_AA)
         if row==7:cv2.putText(a,'abcdefgh'[col],(x+2,y+30),cv2.FONT_HERSHEY_SIMPLEX,.24,(255,255,255,255),1,cv2.LINE_AA)
     (out/f'browser-{theme}-256').write_bytes(cells.encode()+a.tobytes())
+
+# Distinct foreground palettes, external coordinates, and a pale border
+# around dark pieces. Include both orientations and a reduced view.
+start='rnbqkbnr'+'p'*8+'.'*32+'P'*8+'RNBQKBNR'
+gold=start[:36]+'P'+start[37:52]+'.'+start[53:]
+border='r.bqkbnrpppppp.p..n...p.....N...................PPPPPPPPRNBQKB.R'
+for style,side,layout,palette in [
+    ('gold',536,gold,[(242,242,242),(108,151,64)]),
+    ('classic',512,start,[(255,246,242),(180,138,118)]),
+    ('border',568,border,[(250,218,180),(196,139,96)])]:
+    for theme in ('cburnett','merida','gioco','chessnut','maestro'):
+        sprites={p:sprite(folder,theme,p) for p in labels}
+        for size in (side,256):
+            for flip in (False,True):
+                cells=layout[::-1] if flip else layout
+                a=np.full((size+70,size+300,4),255 if style=='classic' else 41,np.uint8)
+                for i,p in enumerate(cells):
+                    col,row=i%8,i//8
+                    n=size//8
+                    x,y=col*n+5,row*n+7
+                    idx=63-i if flip else i
+                    bg=palette[(row+col)%2]
+                    if style=='gold' and idx in (36,52):bg=(248,248,150)
+                    if style=='border' and idx in (14,22):
+                        bg=(205,109,77) if idx==14 else (249,174,144)
+                    img=a[y:y+n,x:x+n,:3]
+                    img[:]=bg[::-1]
+                    if p!='.':
+                        rgba=cv2.resize(sprites[p],(n,n),interpolation=cv2.INTER_AREA).astype(float)
+                        alpha=rgba[:,:,3:]/255
+                        rgb=rgba[:,:,:3]
+                        if style=='gold':
+                            if p.isupper():rgb=rgb*np.array([.16,.61,.54])+np.array([2,55,115])
+                            else:rgb=rgb*.23+np.array([51,58,60])
+                        if style=='border' and p.islower():
+                            outline=cv2.dilate(alpha[:,:,0],np.ones((3,3),np.uint8))[:,:,None]
+                            img[:]=230*outline+img*(1-outline)
+                            rgb=rgb*.73+38
+                        img[:]=rgb*alpha+img*(1-alpha)
+                    if col==0 and style!='classic':
+                        cv2.putText(a,str(8-row),(x+1,y+int(.16*n)),cv2.FONT_HERSHEY_SIMPLEX,n/355,(110,110,110,255),1,cv2.LINE_AA)
+                (out/f'{style}-{theme}-{flip}-{size}').write_bytes(cells.encode()+a.tobytes())

@@ -15,7 +15,7 @@ jobs:
           persist-credentials: false
       - run: rustup default stable
       - run: ./tools/stockfish.ps1
-      - run: cargo test --locked --release
+      - run: cargo test --locked --release -- --nocapture
       - run: cargo build --locked --release
       - name: Package
         shell: pwsh

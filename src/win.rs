@@ -288,7 +288,12 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                                 s.status.clear();
                                 publish(&shared, &s)
                             }
-                        } else if let Some(p) = Position::read(raw, s.pos.as_ref(), force) {
+                        } else if let Some(mut p) = Position::read(raw, s.pos.as_ref(), force) {
+                            if p.boards.len() == 2 {
+                                if let Some(side) = frame.pawn_turn(region, &p.a, p.flip) {
+                                    p.boards.retain(|b| b.side_to_move() == side);
+                                }
+                            }
                             last_seen = now;
                             key += 1;
                             s.stale = false;
@@ -558,12 +563,12 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
             left,
             top,
             right: left + 390,
-            bottom: top + 270,
+            bottom: top + 300,
         };
         let brush = CreateSolidBrush(0x241d19);
         FillRect(dc, &bounds, brush);
         DeleteObject(brush);
-        text(dc, left + 18, top + 14, "ChessHint   /   4.1", 0x91f78c, 23);
+        text(dc, left + 18, top + 14, "ChessHint   /   4.2", 0x91f78c, 23);
         let state = if s.status.is_empty() {
             format!("{} × {} px", r.n, r.n)
         } else {
@@ -582,6 +587,14 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
             ("Ctrl+Alt+F", "Изменить ориентацию"),
             ("Ctrl+Alt+V", "Сменить режим"),
             ("Ctrl+Alt+P", "Пауза / продолжить"),
+            (
+                "Ctrl+Alt+S",
+                if private_mode() {
+                    "Anti ScreenShare ВКЛ"
+                } else {
+                    "Anti ScreenShare ВЫКЛ"
+                },
+            ),
             ("Insert", "Закрыть панель"),
             ("Ctrl+Alt+Q", "Выйти из программы"),
         ]
@@ -594,11 +607,32 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
         }
     }
 }
-fn protected(hwnd: HWND) -> bool {
+// WM_PAINT and the key handler run on the same thread. Do not treat
+// a missing/failed affinity lookup as an intentional switch to public mode.
+thread_local! { static PRIVATE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) }; }
+fn private_mode() -> bool {
+    PRIVATE.with(|m| m.get())
+}
+fn affinity(private: bool) -> u32 {
+    if private {
+        WDA_EXCLUDEFROMCAPTURE
+    } else {
+        WDA_NONE
+    }
+}
+fn verified(hwnd: HWND, private: bool) -> bool {
     unsafe {
         let mut mode = 0;
-        GetWindowDisplayAffinity(hwnd, &mut mode) != 0 && mode == WDA_EXCLUDEFROMCAPTURE
+        GetWindowDisplayAffinity(hwnd, &mut mode) != 0 && mode == affinity(private)
     }
+}
+fn switch_capture(hwnd: HWND, private: bool) -> bool {
+    let ok = unsafe { SetWindowDisplayAffinity(hwnd, affinity(private)) != 0 }
+        && verified(hwnd, private);
+    if ok {
+        PRIVATE.with(|m| m.set(private));
+    }
+    ok
 }
 fn report(msg: &str) {
     if let Some(dir) = std::env::var_os("LOCALAPPDATA") {
@@ -613,7 +647,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> is
             let mut ps: PAINTSTRUCT = zeroed();
             let dest = BeginPaint(hwnd, &mut ps);
             let back = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as HDC;
-            if !back.is_null() && protected(hwnd) {
+            if !back.is_null() && verified(hwnd, private_mode()) {
                 let r = ps.rcPaint;
                 BitBlt(
                     dest,
@@ -668,8 +702,7 @@ pub fn run() {
         );
         if hwnd.is_null()
             || SetLayeredWindowAttributes(hwnd, KEY, 255, LWA_COLORKEY) == 0
-            || SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) == 0
-            || !protected(hwnd)
+            || !switch_capture(hwnd, true)
         {
             report("Windows не подтвердила исключение из записи. Показ отключён.");
             return;
@@ -678,6 +711,11 @@ pub fn run() {
             report(
                 "Insert уже используется. Закройте предыдущий экземпляр или освободите клавишу.",
             );
+            DestroyWindow(hwnd);
+            return;
+        }
+        if RegisterHotKey(hwnd, 7, MOD_NOREPEAT | MOD_CONTROL | MOD_ALT, b'S' as u32) == 0 {
+            report("Занята комбинация Anti ScreenShare Ctrl+Alt+S. Освободите сочетание и запустите программу снова.");
             DestroyWindow(hwnd);
             return;
         }
@@ -725,6 +763,22 @@ pub fn run() {
                         4 => Action::Pause,
                         5 => break 'main,
                         6 => Action::Help,
+                        7 => {
+                            let private = !private_mode();
+                            if !switch_capture(hwnd, private) {
+                                report(
+                                    "Windows не подтвердила новый режим захвата. Показ остановлен.",
+                                );
+                                break 'main;
+                            }
+                            report(if private {
+                                "Anti ScreenShare ON"
+                            } else {
+                                "Anti ScreenShare OFF"
+                            });
+                            shared.lock().unwrap().dirty = true;
+                            continue;
+                        }
                         _ => continue,
                     };
                     let _ = tx.send(action);
@@ -756,7 +810,7 @@ pub fn run() {
                 }
             };
             if let Some(scene) = next {
-                if !protected(hwnd) {
+                if !verified(hwnd, private_mode()) {
                     report("Windows capture exclusion unavailable");
                     break;
                 }
@@ -784,6 +838,41 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn capture_toggle() {
+        use super::*;
+        unsafe {
+            let hwnd = CreateWindowExW(
+                WS_EX_LAYERED | WS_EX_TOOLWINDOW,
+                wide("STATIC").as_ptr(),
+                null(),
+                WS_POPUP,
+                0,
+                0,
+                64,
+                64,
+                null_mut(),
+                null_mut(),
+                GetModuleHandleW(null()),
+                null(),
+            );
+            assert!(!hwnd.is_null());
+            SetLayeredWindowAttributes(hwnd, KEY, 255, LWA_COLORKEY);
+            if switch_capture(hwnd, true) {
+                assert!(private_mode() && verified(hwnd, true));
+                assert!(switch_capture(hwnd, false));
+                assert!(!private_mode() && verified(hwnd, false));
+                assert!(switch_capture(hwnd, true));
+                assert!(private_mode() && verified(hwnd, true));
+                println!("Capture affinity ON/OFF/ON confirmed");
+            } else {
+                println!("Capture affinity unavailable on this desktop");
+                assert!(private_mode());
+            }
+            DestroyWindow(hwnd);
+        }
+    }
+
     #[test]
     fn bundled_stockfish() {
         let path = super::engine_path().expect("unpack Stockfish");
