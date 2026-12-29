@@ -1,10 +1,10 @@
 # ChessHint Study (Rust / egui)
 
-Local board and completed-game review mode integrated into the existing ChessHint executable. No Python, separate interpreter, or second executable is required. The Windows overlay is unchanged. The study has no access to the overlay's screen captures or game-control APIs.
+Local board and completed-game review mode integrated into the existing ChessHint executable. No Python, separate interpreter, or second executable is required. The Windows application opens a visible control center on Insert; it pauses the external detector and provides an entry to the local Study. It never applies screen-capture exclusion to the control center. The study has no access to the overlay's screen captures or game-control APIs.
 
 ## Run
 
-Windows (use the normal ChessHint build, including the bundled Stockfish):
+Windows: press Insert in the main program and choose Open Study, or launch directly (use the normal ChessHint build, including the bundled Stockfish):
 
 ```powershell
 .\ChessHint.exe --study
