@@ -1,0 +1,614 @@
+import { Chess, SQUARES } from "./chess.js";
+const $ = (id) => document.getElementById(id);
+let opponent = "",
+  pending = false,
+  replaying = false;
+let en = localStorage.lang === "en",
+  flip = false,
+  index = 0,
+  selected = "",
+  generation = 0,
+  game = new Chess(),
+  rows = [],
+  result;
+const tr = (a, b) => (en ? b : a);
+const bindings = JSON.parse(localStorage.keys || "null") || {
+  auto: "Space",
+  prev: "ArrowLeft",
+  next: "ArrowRight",
+  flip: "KeyF",
+  load: "Ctrl+KeyL",
+};
+const key = (e) =>
+  [
+    e.ctrlKey ? "Ctrl" : "",
+    e.shiftKey ? "Shift" : "",
+    e.altKey ? "Alt" : "",
+    e.code,
+  ]
+    .filter(Boolean)
+    .join("+");
+function labels() {
+  const names = {
+    new: tr("Новая партия", "New game"),
+    replay: tr("Партия Studio", "Studio replay"),
+    load: tr("С экрана", "Screen game"),
+    auto: tr("Сыграть лучший ход", "Play best move"),
+    branch: tr("Проверить вариант", "Explore line"),
+    moves: tr("Запись ходов", "Moves"),
+    stats: tr("Статистика", "Statistics"),
+    settings: tr("Настройки", "Settings"),
+    shortcuts: tr("Клавиши тренажёра", "Trainer shortcuts"),
+    gear: tr("⚙ Настройки", "⚙ Settings"),
+    bot: tr("Со Stockfish", "Play Stockfish"),
+    begin: tr("Начать партию с ботом", "Start bot game"),
+    choose: tr("Ваш цвет", "Play as"),
+    theme: tr("Тема доски", "Board theme"),
+    show: tr("Подсказки на доске", "Show hints"),
+    tip: tr(
+      "Нажмите поле и введите сочетание клавиш. Изменения сохраняются автоматически.",
+      "Select a field and press a shortcut. Preferences are saved automatically.",
+    ),
+    tactics: tr("Тактика и продолжение", "Tactics and continuation"),
+    legend: tr(
+      "Зелёный — ход, синий — ответ, оранжевый — вилка, фиолетовый — связка, красный — взятие.",
+      "Green move · blue reply · orange fork · violet pin · red capture",
+    ),
+    flag: en ? "🇷🇺 RU" : "🇬🇧 EN",
+  };
+  for (const [id, v] of Object.entries(names)) $(id).textContent = v;
+  $("keys").replaceChildren();
+  for (const id in bindings) {
+    const line = document.createElement("label"),
+      input = document.createElement("input");
+    line.className = "split";
+    line.textContent = names[id] || $(id).textContent;
+    input.value = bindings[id];
+    input.readOnly = true;
+    input.onkeydown = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (
+        /^(Control|Shift|Alt)/.test(e.code) ||
+        Object.values(bindings).includes(key(e))
+      )
+        return;
+      bindings[id] = input.value = key(e);
+      localStorage.keys = JSON.stringify(bindings);
+    };
+    line.append(input);
+    $("keys").append(line);
+  }
+}
+function reset(fen) {
+  game = new Chess(fen);
+  rows = [{ fen: game.fen() }];
+  index = 0;
+}
+function append(move) {
+  const m = game.move(move);
+  rows.length = index + 1;
+  rows.push({ fen: game.fen(), san: m.san, color: m.color });
+  index++;
+  if (!replaying)
+    localStorage.match = JSON.stringify({
+      start: rows[0].fen,
+      san: rows.slice(1).map((r) => r.san),
+      opponent,
+      flip,
+    });
+}
+function apply(uci) {
+  return {
+    from: uci.slice(0, 2),
+    to: uci.slice(2, 4),
+    promotion: uci[4] || "q",
+  };
+}
+function go(i) {
+  index = Math.min(rows.length - 1, Math.max(i, 0));
+  game = new Chess(rows[index].fen);
+  selected = "";
+  draw();
+}
+function attacks(g, sq) {
+  const p = g.get(sq);
+  if (!p) return [];
+  return SQUARES.filter(
+    (s) =>
+      g.get(s) &&
+      g.get(s).color !== p.color &&
+      g.attackers(s, p.color).includes(sq),
+  );
+}
+function pinned(g, s) {
+  const p = g.get(s);
+  if (!p || p.type === "k" || g.inCheck() || p.color !== g.turn()) return false;
+  g.remove(s);
+  const pin = g.inCheck();
+  g.put(p, s);
+  return pin;
+}
+function board() {
+  const squares = flip ? [...SQUARES].reverse() : SQUARES;
+  const options = selected
+    ? game.moves({ square: selected, verbose: true })
+    : [];
+  let arrows = "",
+    text = [],
+    html = "",
+    holes = "";
+  for (const [i, s] of squares.entries())
+    if (game.get(s))
+      holes +=
+        '<circle cx="' +
+        ((i % 8) + 0.5) +
+        '" cy="' +
+        ((i >> 3) + 0.5) +
+        '" r=".36" fill="black"/>';
+  function arrow(a, b, c) {
+    const i = squares.indexOf(a),
+      j = squares.indexOf(b);
+    const x = (i % 8) + 0.5,
+      y = (i >> 3) + 0.5,
+      dx = (j % 8) - (i % 8),
+      dy = (j >> 3) - (i >> 3),
+      length = Math.hypot(dx, dy);
+    if (!length) return;
+    const l = length - (game.get(b) ? 0.37 : 0.15);
+    arrows +=
+      '<g transform="translate(' +
+      x +
+      " " +
+      y +
+      ") rotate(" +
+      (Math.atan2(dy, dx) * 180) / Math.PI +
+      ')"><path d="M.36 0 H' +
+      (l - 0.1) +
+      '" stroke="' +
+      c +
+      '" stroke-width=".08"/><path d="M' +
+      l +
+      ' 0 l-.17 -.11 v.22Z" fill="' +
+      c +
+      '"/></g>';
+  }
+  for (const [i, s] of squares.entries()) {
+    const p = game.get(s),
+      m = options.find((m) => m.to === s);
+    let cls = ((i % 2) + (i >> 3)) % 2 ? "d " : "";
+    if (p) {
+      if (p.color === "w") cls += "w ";
+      if ($("guides").checked && pinned(game, s)) {
+        cls += "pin ";
+        text.push(tr("Связка ", "Pin ") + s);
+      }
+      const victims = attacks(game, s);
+      if (victims.length >= 2) {
+        for (const v of victims) arrow(s, v, "#e38915");
+        text.push(tr("Вилка ", "Fork ") + s + " → " + victims.join(", "));
+      }
+    }
+    if (selected === s) cls += "sel ";
+    if (m) cls += m.isCapture() ? "hit" : "dot";
+    const coord = (i % 8 === 0 ? s[1] : "") + (i >= 56 ? s[0] : "");
+    html +=
+      '<div data-label="' +
+      coord +
+      '" data-square="' +
+      s +
+      '" class="' +
+      cls +
+      '">' +
+      (p ? "♟♞♝♜♛♚"["pnbrqk".indexOf(p.type)] : "") +
+      "</div>";
+  }
+  let line = "";
+  if (result?.move && result.move !== "-") {
+    const g = new Chess(game.fen()),
+      m = g.move(apply(result.move));
+    arrow(m.from, m.to, "#078448");
+    line = m.san;
+    const targets = attacks(g, m.to);
+    if (targets.length) {
+      text.push(
+        (targets.length > 1
+          ? tr("Возможная вилка ", "Possible fork ")
+          : tr("Атака ", "Attack ")) +
+          m.to +
+          " → " +
+          targets.join(", "),
+      );
+      for (const v of targets) arrow(m.to, v, "#e38915");
+    }
+    if (m.captured) text.push(tr("Взятие ", "Capture ") + m.to);
+    if (result.reply !== "-") {
+      const r = g.move(apply(result.reply));
+      arrow(r.from, r.to, "#285cd2");
+      line += " → " + r.san;
+    }
+  }
+  $("board").innerHTML =
+    html +
+    '<svg viewBox="0 0 8 8">' +
+    '<defs><mask id="cut"><rect width="8" height="8" fill="white"/>' +
+    holes +
+    '</mask></defs><g mask="url(#cut)">' +
+    ($("guides").checked ? arrows : "") +
+    "</g></svg>";
+  $("pv").textContent = line;
+  $("patterns").textContent = text.join(" · ") || "—";
+}
+function stats() {
+  const phases = [[], [], []],
+    losses = [];
+  for (let i = 1; i < rows.length; i++) {
+    const r = rows[i],
+      prev = rows[i - 1];
+    if (r.color !== $("side").value || !Number.isFinite(r.cp + prev.cp))
+      continue;
+    const loss = Math.max(0, Math.min(1000, prev.cp + r.cp));
+    const pieces = prev.fen.split(" ")[0].replace(/[^qrbn]/gi, "").length;
+    phases[pieces <= 4 ? 2 : Number(prev.fen.split(" ")[5]) <= 10 ? 0 : 1].push(
+      loss,
+    );
+    losses.push(loss);
+  }
+  const avg = (a) =>
+    a.length ? Math.round(a.reduce((x, y) => x + y, 0) / a.length) : "—";
+  const accuracy = (a) =>
+    a.length ? avg(a.map((v) => 100 * Math.exp(-v / 160))) + "%" : "—";
+  const names = en
+    ? [
+        "Inaccuracies",
+        "Mistakes",
+        "Blunders",
+        "Average centipawn loss",
+        "Accuracy ≈",
+        "Opening",
+        "Middlegame",
+        "Endgame",
+      ]
+    : [
+        "Неточности",
+        "Ошибки",
+        "Зевки",
+        "Средняя потеря сантипешек",
+        "Точность ≈",
+        "Дебют",
+        "Миттельшпиль",
+        "Эндшпиль",
+      ];
+  const values = [
+    ...[
+      [50, 100],
+      [100, 200],
+      [200, Infinity],
+    ].map(([a, b]) => losses.filter((x) => x >= a && x < b).length),
+    avg(losses),
+    accuracy(losses),
+    ...phases.map(accuracy),
+  ];
+  $("numbers").innerHTML = names
+    .map((n, i) => '<div class="split">' + n + "<b>" + values[i] + "</b></div>")
+    .join("");
+}
+async function evaluate(r) {
+  if (r.eval) return r.eval;
+  const raw = await (await fetch("eval?" + r.fen.replaceAll(" ", "_"))).text();
+  const [cp, move, reply] = raw.split(" ");
+  if (!move) throw Error(raw);
+  r.cp = Number(cp);
+  return (r.eval = { cp: r.cp, move, reply });
+}
+async function draw() {
+  const id = ++generation;
+  pending =
+    opponent === game.turn() && !game.isGameOver() && index === rows.length - 1;
+  result = null;
+  board();
+  stats();
+  $("auto").disabled = true;
+  $("branch").disabled = true;
+  $("status").textContent = game.isGameOver()
+    ? game.isCheckmate()
+      ? tr("Мат", "Checkmate")
+      : tr("Ничья", "Draw")
+    : game.turn() === "w"
+      ? tr("Ход белых", "White to move")
+      : tr("Ход чёрных", "Black to move");
+  $("list").innerHTML = rows
+    .map(
+      (r, i) =>
+        '<button data-index="' +
+        i +
+        '" class="' +
+        (i === index ? "active" : "") +
+        '">' +
+        (r.san || "▶") +
+        "</button>",
+    )
+    .join("");
+  $("list").querySelector(".active").scrollIntoView({ block: "nearest" });
+  $("score").textContent = "…";
+  try {
+    const e = await evaluate(rows[index]);
+    if (generation !== id) return;
+    if (pending && e.move !== "-") {
+      $("status").textContent = tr(
+        "Stockfish думает…",
+        "Stockfish is thinking…",
+      );
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      if (id !== generation) return;
+      append(apply(e.move));
+      go(index);
+      return;
+    }
+    result = e;
+    board();
+    if (opponent)
+      $("status").textContent +=
+        " · Stockfish " + (opponent === "w" ? "♔" : "♚");
+    const cp = e.cp * (game.turn() === "w" ? 1 : -1);
+    $("score").textContent = Number.isFinite(cp) ? (cp / 100).toFixed(2) : "—";
+    $("fill").style.width = 100 / (1 + Math.exp(-cp / 240)) + "%";
+    $("auto").disabled = $("branch").disabled = e.move === "-";
+    for (const r of rows) {
+      if (id !== generation) return;
+      await evaluate(r);
+      stats();
+    }
+  } catch {
+    $("score").textContent = tr("Ошибка анализа", "Analysis failed");
+  }
+}
+$("board").onclick = (e) => {
+  if (pending || game.isGameOver()) return;
+  const s = e.target.dataset.square;
+  if (!s) return;
+  if (
+    selected &&
+    game.moves({ square: selected, verbose: true }).some((m) => m.to === s)
+  ) {
+    append({ from: selected, to: s, promotion: "q" });
+    selected = "";
+    draw();
+  } else {
+    selected = selected === s ? "" : s;
+    board();
+  }
+};
+$("auto").onclick = () => {
+  append(apply(result.move));
+  go(index);
+};
+$("branch").onclick = () => {
+  const r = result;
+  append(apply(r.move));
+  if (r.reply !== "-") append(apply(r.reply));
+  go(index);
+};
+$("prev").onclick = () => go(index - 1);
+$("next").onclick = () => go(index + 1);
+$("list").onclick = (e) => {
+  if (e.target.dataset.index) go(+e.target.dataset.index);
+};
+$("flip").onclick = () => {
+  flip = !flip;
+  board();
+};
+$("side").onchange = stats;
+$("flag").onclick = () => {
+  en = !en;
+  localStorage.lang = en ? "en" : "ru";
+  labels();
+  draw();
+};
+$("new").onclick = () => {
+  opponent = "";
+  flip = false;
+  reset();
+  go(0);
+};
+$("gear").onclick = () => $("prefs").showModal();
+$("close").onclick = () => $("prefs").close();
+$("player").value = localStorage.player || "w";
+$("player").onchange = () => (localStorage.player = $("player").value);
+$("guides").checked = localStorage.guides !== "off";
+$("guides").onchange = () => {
+  localStorage.guides = $("guides").checked ? "on" : "off";
+  board();
+};
+$("skin").value = localStorage.skin || "Jade";
+$("skin").onchange = () => {
+  const skin = (localStorage.skin = $("skin").value);
+  const [a, b] = {
+    Jade: ["#eadfc8", "#78998f"],
+    Walnut: ["#f0d9b5", "#b58863"],
+    Slate: ["#efe5dd", "#78788c"],
+  }[skin];
+  $("board").style.setProperty("--light", a);
+  $("board").style.setProperty("--dark", b);
+};
+$("skin").onchange();
+$("begin").onclick = $("bot").onclick = () => {
+  $("prefs").close();
+  flip = $("player").value === "b";
+  opponent = flip ? "w" : "b";
+  $("side").value = $("player").value;
+  reset();
+  go(0);
+};
+$("load").onclick = async () => {
+  const raw = (await (await fetch("last")).text()).trim();
+  if (!raw) {
+    $("status").textContent = tr("Пока нет записи", "No recording yet");
+    return;
+  }
+  replaying = true;
+  opponent = "";
+  flip = false;
+  const [start, ...moves] = raw.split("\n");
+  reset(start.split("\t")[1]);
+  for (const row of moves) append(apply(row.split("\t")[0]));
+  go(index);
+  replaying = false;
+};
+$("save").onclick = () => {
+  const g = new Chess(rows[0].fen);
+  for (const r of rows.slice(1)) g.move(r.san);
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([g.pgn()]));
+  a.download = "ChessHint.pgn";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+};
+document.onkeydown = (e) => {
+  if ($("prefs").open) return;
+  const action = Object.keys(bindings).find((id) => bindings[id] === key(e));
+  if (action) {
+    e.preventDefault();
+    $(action).click();
+  }
+};
+labels();
+reset();
+$("replay").onclick = () => {
+  if (!localStorage.match) return;
+  const saved = JSON.parse(localStorage.match);
+  replaying = true;
+  opponent = "";
+  reset(saved.start);
+  flip = saved.flip;
+  for (const san of saved.san) append(san);
+  replaying = false;
+  go(0);
+};
+if (localStorage.match) {
+  try {
+    const saved = JSON.parse(localStorage.match);
+    reset(saved.start);
+    opponent = saved.opponent;
+    flip = saved.flip;
+    for (const san of saved.san) append(san);
+  } catch {
+    reset();
+    opponent = "";
+  }
+}
+draw();
+
+const defaults =
+  "Ctrl+KeyX,Ctrl+Alt+KeyF,Ctrl+Alt+KeyV,Ctrl+Alt+KeyP,Ctrl+Alt+KeyQ,Insert,Ctrl+Alt+KeyS,Ctrl+Alt+KeyG";
+let globalKeys = defaults.split(",");
+function globalEditor() {
+  const names = en
+    ? [
+        "Pick board",
+        "Flip orientation",
+        "Training mode",
+        "Pause",
+        "Exit ChessHint",
+        "Studio",
+        "Anti ScreenShare",
+        "Quick reference",
+      ]
+    : [
+        "Выбор доски",
+        "Переворот",
+        "Режим тренировки",
+        "Пауза",
+        "Выход из ChessHint",
+        "Окно Studio",
+        "Anti ScreenShare",
+        "Памятка",
+      ];
+  $("overlay").textContent = tr("Сочетания оверлея", "Overlay shortcuts");
+  $("commit").textContent = tr("Применить", "Apply");
+  $("defaults").textContent = tr("Сбросить", "Reset");
+  $("note").textContent = tr(
+    "Введите Ctrl+X или нажмите сочетание. F1–F11 можно назначать без модификаторов.",
+    "Type Ctrl+X or press a shortcut. F1–F11 also work on their own.",
+  );
+  $("global").replaceChildren();
+  globalKeys.forEach((value, i) => {
+    const line = document.createElement("label"),
+      input = document.createElement("input");
+    line.className = "split";
+    line.textContent = names[i];
+    input.value = value.replace(/Key|Digit/g, "");
+    input.onfocus = () => input.select();
+    input.onkeydown = (e) => {
+      e.stopPropagation();
+      if (
+        e.key === "Tab" ||
+        e.key === "Backspace" ||
+        e.key === "Delete" ||
+        (!e.altKey &&
+          !e.ctrlKey &&
+          !e.code.startsWith("F") &&
+          e.code !== "Insert")
+      )
+        return;
+      if (e.ctrlKey && e.code === "KeyV") return;
+      e.preventDefault();
+      if (/^(Control|Shift|Alt)/.test(e.code)) return;
+      input.value = key(e).replace(/Key|Digit/g, "");
+    };
+    line.append(input);
+    $("global").append(line);
+  });
+}
+$("defaults").onclick = () => {
+  globalKeys = defaults.split(",");
+  globalEditor();
+};
+$("commit").onclick = async () => {
+  const inputs = Array.from($("global").querySelectorAll("input"));
+  const values = inputs.map((i) =>
+    i.value
+      .trim()
+      .split("+")
+      .map((k) =>
+        /^[a-z]$/i.test(k)
+          ? "Key" + k.toUpperCase()
+          : /^\d$/.test(k)
+            ? "Digit" + k
+            : k,
+      )
+      .join("+"),
+  );
+  if (values.some((s) => !/^[A-Za-z0-9+]+$/.test(s))) {
+    $("note").textContent = tr("Проверьте ввод", "Check input");
+    return;
+  }
+  try {
+    const reply = await (
+      await fetch("keys?" + values.join(","), { method: "POST" })
+    ).text();
+    if (reply === "ok") {
+      globalKeys = values;
+      $("note").textContent = tr("Сохранено и применено", "Saved and applied");
+    } else {
+      inputs[reply]?.focus();
+      $("note").textContent =
+        tr(
+          "Не применено. Занято или неверно: ",
+          "Not applied. Busy or invalid: ",
+        ) + (inputs[reply]?.value || reply);
+    }
+  } catch {
+    $("note").textContent = tr("Нет соединения", "Disconnected");
+  }
+};
+fetch("keys")
+  .then((r) => r.text())
+  .then((s) => {
+    globalKeys = s.split(",");
+    globalEditor();
+  });
+$("gear").onclick = () => {
+  globalEditor();
+  $("prefs").showModal();
+};

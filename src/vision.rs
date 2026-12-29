@@ -416,6 +416,28 @@ impl Image {
                 }
             }
         }
+        // Flat solid silhouettes often lack the outlines of the training SVGs.
+        // Confirm both ranks and colour before inferring the starting array.
+        for flip in [false, true] {
+            let mut start = crate::position::cells(&cozy_chess::Board::default());
+            if flip {
+                start.reverse()
+            }
+            if [0, 56].into_iter().any(|k| {
+                out[k..k + 8]
+                    .iter()
+                    .filter(|c| c.eq_ignore_ascii_case(&b'p'))
+                    .count()
+                    >= 5
+            }) {
+                continue;
+            }
+            if out.iter().zip(start).all(|(&c, b)| {
+                (c == b'.') == (b == b'.') && c.is_ascii_uppercase() == b.is_ascii_uppercase()
+            }) {
+                return Some(start);
+            }
+        }
         Some(out)
     }
 }

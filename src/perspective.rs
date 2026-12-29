@@ -10,6 +10,8 @@ pub enum Style {
     Marble,
     Wood,
     Mono,
+    Low,
+    Top,
     Front,
     Side,
     Diagonal,
@@ -22,6 +24,8 @@ impl Style {
             Marble => (0.71, 0.654),
             Wood => (0.908, 0.843),
             Mono => (1., 1.),
+            Low => (0.49, 0.207),
+            Top => (1., 1.),
             Front => (0.53, 0.611),
             Side => (0.472, 0.53),
             Diagonal => (1., 0.828),
@@ -77,16 +81,18 @@ impl Style {
     fn tile(self, p: u32) -> i8 {
         let [b, g, r, _] = p.to_le_bytes().map(i32::from);
         match self {
-            Slate if (76..140).contains(&r) && (9..32).contains(&(b - r)) && (g - r).abs() < 9 => {
+            Slate if (76..140).contains(&r) && (5..35).contains(&(b - r)) && (g - r).abs() < 16 => {
                 -1
             }
-            Slate if r > 211 && (2..25).contains(&(r - b)) && (g - b).abs() < 13 => 1,
+            Slate if r > 196 && (-1..32).contains(&(r - b)) && (g - b).abs() < 22 => 1,
             Marble if (136..205).contains(&g) && g >= r + 2 && (g - b).abs() < 19 => -1,
             Marble if g > 210 && g - b > 10 && g >= r - 4 => 1,
             Wood if r > 205 && r - g > 32 && g - b > 30 => 1,
             Wood if (101..204).contains(&r) && r - g > 38 && g - b > 19 => -1,
-            Front | Side | Diagonal if g >= 209 && b >= 172 => 1,
-            Front | Side | Diagonal if g < 204 && r >= g + 5 && r - b < 93 => -1,
+            Top if g >= 205 && b >= 190 => 1,
+            Top if g < 190 && r > g + 5 && r - b < 72 => -1,
+            Low | Front | Side | Diagonal if g >= 209 && b >= 172 => 1,
+            Low | Front | Side | Diagonal if g < 204 && r >= g + 5 && r - b < 93 => -1,
             Mono if r.max(g).max(b) < 20 => -1,
             Mono if r.min(g).min(b) > 246 => 1,
             _ => 0,
@@ -101,8 +107,8 @@ impl Style {
             Marble if r - b > 30 && r > 135 && r > g + 5 => 1,
             Wood if r < 125 && g < 88 && r - g < 44 => -1,
             Wood if r > 187 && g > 153 && r - g < 42 && b > 134 => 1,
-            Front | Side | Diagonal if r < 73 && g < 74 && b < 85 && r - b < 20 => -1,
-            Front | Side | Diagonal
+            Low | Top | Front | Side | Diagonal if r < 73 && g < 74 && b < 85 && r - b < 20 => -1,
+            Low | Top | Front | Side | Diagonal
                 if r - b > 33 && g - b > 11 && r - g < 69 && r > 83 && b < 216 =>
             {
                 1
@@ -116,7 +122,7 @@ impl Style {
         if r.x < 0 || r.y < 0 || r.x + r.n > im.w || r.y + self.height(r.n) > im.h {
             return 0;
         }
-        if matches!(self, Front | Side | Diagonal) {
+        if matches!(self, Low | Top | Front | Side | Diagonal) {
             return self.middle(im, r);
         }
         let mut hits = 0;
@@ -135,18 +141,46 @@ impl Style {
     // The rear and front ranks are often completely hidden by tall pieces.
     fn middle(self, im: &Image, r: Rect) -> i32 {
         let mut hits = 0;
+        let (us, vs) = if self == Low {
+            ([0.16, 0.84], [0.25, 0.75])
+        } else {
+            ([0.061, 0.939], [0.083, 0.917])
+        };
         for row in 2..6 {
             for col in 0..8 {
                 let target = if (row + col) % 2 == 0 { 1 } else { -1 };
-                for u in [0.061, 0.939] {
-                    for v in [0.083, 0.917] {
+                for u in us {
+                    for v in vs {
                         let (x, y) = self.point(r.n, (col as f32 + u) / 8., (row as f32 + v) / 8.);
-                        if self.tile(im.at(r.x + x, r.y + y)) == target {
+                        let tile = self.tile(im.at(r.x + x, r.y + y));
+                        if tile == target {
                             hits += 2
+                        } else if self == Low && tile != 0 {
+                            hits -= 1
                         }
                     }
                 }
             }
+        }
+        if self == Low {
+            // Recover evidence from exposed horizontal edges between silhouettes.
+            let mut edges = 0;
+            for j in 2..=5 {
+                for i in 0..8 {
+                    for f in [0.2, 0.8] {
+                        let (x, y) = self.point(r.n, (i as f32 + f) / 8., j as f32 / 8.);
+                        let g = |dy| ((im.at(r.x + x, r.y + y + dy) >> 8) & 255) as i32;
+                        let d = (r.n / 200).max(1);
+                        let contrast = if (i + j) % 2 == 0 {
+                            g(d) - g(-d)
+                        } else {
+                            g(-d) - g(d)
+                        };
+                        edges += contrast.clamp(-90, 90);
+                    }
+                }
+            }
+            hits = (hits + edges / 42).min(256);
         }
         hits
     }
@@ -154,6 +188,24 @@ impl Style {
         let n = im.w;
         if self.score(im, Rect { x: 0, y: 0, n }) < 142 {
             return None;
+        }
+        if matches!(self, Low | Top | Front | Side | Wood | Slate) {
+            let (a, h) = self.params();
+            let mut learned = crate::occupancy::classify(im, a, h);
+            if self == Side {
+                let view = learned;
+                learned = std::array::from_fn(|i| view[(7 - i % 8) * 8 + i / 8]);
+            }
+            if self == Slate {
+                if let Some(prev) = old {
+                    if let Some(a) = marked_move(&highlights(im), prev, learned) {
+                        return Some(a);
+                    }
+                }
+            }
+            if let Some(position) = resolve(learned, old, seed) {
+                return Some(position);
+            }
         }
         let mut observed = [0i8; 64];
         for (i, s) in observed.iter_mut().enumerate() {
@@ -321,6 +373,126 @@ pub fn opening_board(a: Cells) -> Option<Board> {
 }
 // Each pair of adjacent checkerboard intersections can be on the middle
 // rank. Validate the whole projected grid before accepting that hypothesis.
+fn yellow(p: u32) -> bool {
+    let [b, g, r, _] = p.to_le_bytes();
+    r > 208 && g > 203 && b < 105
+}
+// A coloured edge can replace a missing centre intersection. Verify the
+// candidate against all ranks so that ordinary yellow UI text is ignored.
+fn framed_grid(im: &Image) -> Option<Rect> {
+    let mut best = (184, Rect::default());
+    let mut tried = 0;
+    for y in 1..im.h - 1 {
+        let mut x = 0;
+        while x < im.w {
+            if !yellow(im.at(x, y)) {
+                x += 1;
+                continue;
+            }
+            let left = x;
+            while x < im.w && yellow(im.at(x, y)) {
+                x += 1
+            }
+            let w = x - left;
+            if w < 24 || w > im.w / 6 || yellow(im.at(left + w / 2, y - 1)) {
+                continue;
+            }
+            tried += 1;
+            if tried > 30 {
+                break;
+            }
+            for row in 0..=8 {
+                let ratio = 0.785 / (1. - row as f32 * 0.215 / 8.);
+                let n = (w as f32 * 8. / ratio).round() as i32;
+                for col in 0..8 {
+                    for width in (n - 14..=n + 16).step_by(2) {
+                        let (u, v) = Slate.point(width, (col as f32 + 0.5) / 8., row as f32 / 8.);
+                        let q = Rect {
+                            x: left + w / 2 - u,
+                            y: y - v,
+                            n: width,
+                        };
+                        let score = Slate.score(im, q);
+                        if score > best.0 {
+                            best = (score, q)
+                        }
+                    }
+                }
+            }
+            if best.0 > 235 {
+                return Some(best.1);
+            }
+        }
+        if tried > 30 {
+            break;
+        }
+    }
+    (best.0 > 184).then_some(best.1)
+}
+fn highlights(im: &Image) -> Vec<usize> {
+    let mut result = vec![];
+    for i in 0..64 {
+        let mut hits = 0;
+        for j in 1..10 {
+            let t = j as f32 / 10.;
+            for (u, v) in [(0., t), (1., t), (t, 0.), (t, 1.)] {
+                let (x, y) =
+                    Slate.point(im.w, ((i % 8) as f32 + u) / 8., ((i / 8) as f32 + v) / 8.);
+                let d = (im.w / 140).max(2);
+                if (-d..=d).any(|k| {
+                    let (a, b) = if u == t { (x, y + k) } else { (x + k, y) };
+                    (0..im.w).contains(&a) && (0..im.h).contains(&b) && yellow(im.at(a, b))
+                }) {
+                    hits += 1
+                }
+            }
+        }
+        if hits >= 22 {
+            result.push(i)
+        }
+    }
+    result
+}
+fn marked_move(mark: &[usize], old: &Position, obs: [i8; 64]) -> Option<Cells> {
+    if mark.len() != 2 {
+        return None;
+    }
+    let mut result = None;
+    let mut ambiguous = false;
+    for b in &old.boards {
+        b.generate_moves(|moves| {
+            for m in moves {
+                let mask = if old.flip { 7 } else { 56 };
+                let from = m.from as usize ^ mask;
+                let to = m.to as usize ^ mask;
+                if !mark.contains(&from) || !mark.contains(&to) || obs[from] != 0 || obs[to] == 0 {
+                    continue;
+                }
+                let mut next = b.clone();
+                next.play_unchecked(m);
+                let mut a = cells(&next);
+                if old.flip {
+                    a.reverse()
+                }
+                if side(a[to]) == obs[to]
+                    && a.iter().zip(obs).filter(|(p, c)| side(**p) != *c).count() <= 4
+                {
+                    if result.is_some() {
+                        ambiguous = true
+                    }
+                    result = Some(a);
+                }
+            }
+            false
+        });
+    }
+    if ambiguous {
+        None
+    } else {
+        result
+    }
+}
+
 pub fn detect(im: &Image) -> Vec<(Rect, Style)> {
     let mut found = Vec::new();
     for y in 3..im.h - 3 {
@@ -383,6 +555,11 @@ pub fn detect(im: &Image) -> Vec<(Rect, Style)> {
         }
     }
     camera_boards(im, &mut found);
+    if let Some(q) = framed_grid(im) {
+        if !found.iter().any(|(r, t)| *t == Slate && r.near(q)) {
+            found.push((q, Slate))
+        }
+    }
     found
 }
 // Search around a checker intersection at the board centre, then fit scale
@@ -417,7 +594,7 @@ fn fit(im: &Image, style: Style, cx: i32, cy: i32) -> Option<(i32, Rect)> {
                 good += 1
             }
         }
-        if good < 5 {
+        if good < if style == Low { 3 } else { 4 } {
             return;
         }
         let s = style.score(im, r);
@@ -430,7 +607,7 @@ fn fit(im: &Image, style: Style, cx: i32, cy: i32) -> Option<(i32, Rect)> {
         n += (n / 35).max(3)
     }
     probe(max, cx, cy);
-    if best.0 < 160 {
+    if best.0 < if style == Low { 115 } else { 145 } {
         return None;
     }
     let width = best.1.n;
@@ -451,7 +628,7 @@ fn fit(im: &Image, style: Style, cx: i32, cy: i32) -> Option<(i32, Rect)> {
             }
         }
     }
-    (best.0 >= 181).then_some(best)
+    (best.0 >= if style == Low { 157 } else { 173 }).then_some(best)
 }
 fn camera_boards(im: &Image, found: &mut Vec<(Rect, Style)>) {
     let mut hits = Vec::new();
@@ -475,11 +652,31 @@ fn camera_boards(im: &Image, found: &mut Vec<(Rect, Style)>) {
             {
                 continue;
             }
+            let (x, y) = if !diag {
+                let mut mx = (0, x, y);
+                for yy in y..=y + 5.min(im.h - y - 5) {
+                    for xx in x..=x + 5.min(im.w - x - 5) {
+                        let contrast = |d| {
+                            (g(xx - x - d, yy - y - d) + g(xx - x + d, yy - y + d)
+                                - g(xx - x - d, yy - y + d)
+                                - g(xx - x + d, yy - y - d))
+                            .abs()
+                        };
+                        let score = contrast(1) * 2 + contrast(2) + contrast(3);
+                        if score > mx.0 {
+                            mx = (score, xx, yy)
+                        }
+                    }
+                }
+                (mx.1, mx.2)
+            } else {
+                (x, y)
+            };
             hits.push((x, y));
             let styles: &[Style] = if diag {
                 &[Diagonal]
             } else if a > c {
-                &[Front, Wood, Slate]
+                &[Front, Wood, Slate, Top, Low]
             } else {
                 &[Side]
             };
@@ -536,7 +733,7 @@ fn projected_boards() {
         }
         let mut b = Board::default();
         let mut prev = None;
-        for mv in ["", "d2d4", "e7e6", "g1f3", "g8f6"] {
+        for mv in ["", "e2e4", "d7d5", "g1f3", "g8f6"] {
             if !mv.is_empty() {
                 b.play(mv.parse().unwrap())
             }
@@ -557,8 +754,12 @@ fn projected_boards() {
                     }
                 }
             }
-            if mv == "g8f6" && t == Slate {
-                for (file, row) in [(6., 0.), (5., 2.)] {
+            if (mv == "d7d5" || mv == "g8f6") && t == Slate {
+                for (file, row) in if mv == "d7d5" {
+                    [(3., 1.), (3., 3.)]
+                } else {
+                    [(6., 0.), (5., 2.)]
+                } {
                     for i in 0..200 {
                         let u = i as f32 / 200.;
                         for (dx, dy) in [(u, 0.), (0., u), (1., u), (u, 1.)] {
@@ -581,6 +782,11 @@ fn projected_boards() {
                 let k = ((y + 50) * desktop.w + 50) as usize;
                 desktop.pixels[k..k + n as usize]
                     .copy_from_slice(&frame.pixels[(y * n) as usize..((y + 1) * n) as usize]);
+            }
+            if mv == "d7d5" && t == Slate {
+                assert!(framed_grid(&desktop).is_some());
+                assert_eq!(highlights(&frame), vec![11, 27]);
+                assert_eq!(t.read(&frame, None, None), Some(cells(&b)));
             }
             let boxes = detect(&desktop);
             assert!(
@@ -609,5 +815,75 @@ fn projected_boards() {
             }
             prev = Position::read(a.unwrap(), prev.as_ref(), None);
         }
+    }
+}
+
+#[test]
+#[ignore = "render validation scenes with tools/scenes/train.py"]
+fn rendered_scenes() {
+    let root = std::env::var("SCENES").unwrap();
+    for (name, t) in [
+        ("side", Side),
+        ("low", Low),
+        ("top", Top),
+        ("front", Front),
+        ("wood", Wood),
+        ("slate", Slate),
+    ] {
+        let (mut count, mut hits, mut found, mut full) = (0, 0, 0, 0);
+        for f in std::fs::read_dir(&root).unwrap() {
+            let path = f.unwrap().path();
+            let file = path.file_name().unwrap().to_str().unwrap();
+            if !file.starts_with(name) || !file.ends_with(".rgb") {
+                continue;
+            }
+            let n = file
+                .trim_end_matches(".rgb")
+                .split('-')
+                .next_back()
+                .unwrap()
+                .parse::<i32>()
+                .unwrap();
+            let data = std::fs::read(path).unwrap();
+            let im = Image {
+                w: n,
+                h: t.height(n),
+                pixels: data[64..]
+                    .chunks_exact(3)
+                    .map(|p| u32::from_le_bytes([p[2], p[1], p[0], 0]))
+                    .collect(),
+            };
+            let (a, h) = t.params();
+            let result = crate::occupancy::classify(&im, a, h);
+            let right = result
+                .iter()
+                .zip(&data[..64])
+                .filter(|(p, c)| **p == side(**c))
+                .count();
+            count += 1;
+            hits += right;
+            full += usize::from(right == 64);
+            let mut screen = Image {
+                w: n + 120,
+                h: im.h + 100,
+                pixels: vec![0x393844; ((n + 120) * (im.h + 100)) as usize],
+            };
+            for y in 0..im.h {
+                let k = ((y + 50) * screen.w + 60) as usize;
+                screen.pixels[k..k + n as usize]
+                    .copy_from_slice(&im.pixels[(y * n) as usize..((y + 1) * n) as usize]);
+            }
+            if detect(&screen)
+                .iter()
+                .any(|(q, s)| *s == t && q.n.abs_diff(n) < n as u32 / 20 && q.y.abs_diff(50) < 12)
+            {
+                found += 1
+            }
+        }
+        println!(
+            "{name}: {hits}/{} cells, {full}/{count} perfect, detected {found}",
+            64 * count
+        );
+        assert!(count >= 20 && hits > count * 59);
     }
 }

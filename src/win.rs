@@ -200,6 +200,8 @@ fn track(shared: Shared, commands: Receiver<Action>) {
     let mut pick = None;
     let mut paused = false;
     let mut previous = None;
+    let mut unchanged_since = Instant::now();
+    let mut released = Instant::now();
     let mut key = 0;
     let mut force = None;
     let mut last_seen = Instant::now();
@@ -285,6 +287,17 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                 }
                 publish(&shared, &s)
             }
+        }
+        // Never interpret the dragged sprite or its translucent source as a move.
+        if unsafe { GetAsyncKeyState(VK_LBUTTON as i32) } < 0 {
+            previous = None;
+            released = now;
+        }
+        if released.elapsed() < Duration::from_millis(115) {
+            last_seen = now;
+            last_visible = now;
+            thread::sleep(Duration::from_millis(15));
+            continue;
         }
         if now >= scan {
             scan = now + Duration::from_secs(1);
@@ -399,7 +412,12 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                         publish(&shared, &s);
                     }
                 } else if let Some(raw) = sample {
-                    if previous == Some(raw) {
+                    if previous != Some(raw) {
+                        unchanged_since = now;
+                    }
+                    if previous == Some(raw)
+                        && unchanged_since.elapsed() >= Duration::from_millis(54)
+                    {
                         let same = s.pos.as_ref().is_some_and(|p| {
                             if p.flip {
                                 p.a.iter().rev().eq(raw.iter())
@@ -455,6 +473,7 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                                 training: s.training,
                             });
                             clean = Some(frame);
+                            crate::studio::record(s.pos.as_ref().or(recovery.history.as_ref()), &p);
                             recovery.history = None;
                             if recovery.host.is_null() {
                                 recovery.host = owner(r);
@@ -465,10 +484,24 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                             publish(&shared, &s);
                         }
                     }
+                    if previous == Some(raw)
+                        && s.pos.is_none()
+                        && !s.status.starts_with("Доска найдена")
+                    {
+                        s.status = "Доска найдена. Проверьте расстановку фигур".into();
+                        publish(&shared, &s);
+                    }
                     previous = Some(raw);
                 } else {
                     previous = None
                 }
+            }
+            if s.pos.is_none()
+                && last_visible.elapsed() > Duration::from_secs(1)
+                && s.status.starts_with("Доска найдена")
+            {
+                s.status = "Поиск доски…".into();
+                publish(&shared, &s)
             }
             if s.pos.is_some() && last_seen.elapsed() > Duration::from_millis(220) && !s.stale {
                 s.stale = true;
@@ -629,44 +662,115 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
             SelectObject(dc, old_brush);
         }
         for hint in &s.hints {
-            let a = center(hint.mv.from);
-            let z = center(hint.mv.to);
-            let color = if s.stale {
-                0x3abaff
-            } else if hint.side == Color::White {
-                0x77f438
-            } else {
-                0xffb042
-            };
-            let thickness = (r.n / 100).clamp(2, 10);
-            let dx = (z.0 - a.0) as f32;
-            let dy = (z.1 - a.1) as f32;
-            let scale = r.n as f32 * 0.038 / dx.hypot(dy);
-            for (c, t) in [(0x202020, thickness + 3), (color, thickness)] {
-                line(dc, a, z, c, t);
-                for sign in [-0.55, 0.55] {
-                    line(
-                        dc,
-                        z,
-                        (
-                            z.0 - ((dx + sign * dy) * scale) as i32,
-                            z.1 - ((dy - sign * dx) * scale) as i32,
-                        ),
-                        c,
-                        t,
-                    );
+            for (mv, reply) in std::iter::once((hint.mv, false)).chain(
+                hint.reply
+                    .filter(|_| s.hints.len() == 1 && !s.stale)
+                    .map(|m| (m, true)),
+            ) {
+                let a = center(mv.from);
+                let z = center(mv.to);
+                let color = if s.stale {
+                    0x3abaff
+                } else if reply {
+                    0xe8ec42
+                } else if hint.side == Color::White {
+                    0x77f438
+                } else {
+                    0xffb042
+                };
+                let thickness = (r.n / if reply { 210 } else { 118 }).clamp(2, 9);
+                let dx = (z.0 - a.0) as f32;
+                let dy = (z.1 - a.1) as f32;
+                let len = dx.hypot(dy);
+                let unit = (dx / len, dy / len);
+                let pad = (r.n as f32 * 0.047).min(len * 0.36);
+                let trim = if b.occupied().has(mv.to) || reply {
+                    pad
+                } else {
+                    0.
+                };
+                let a = (a.0 + (unit.0 * pad) as i32, a.1 + (unit.1 * pad) as i32);
+                let z = (z.0 - (unit.0 * trim) as i32, z.1 - (unit.1 * trim) as i32);
+                let scale = (r.n as f32 * 0.023).min(len * 0.16) / len;
+                for (c, t) in [(0x202020, thickness + 3), (color, thickness)] {
+                    // Break long shafts around occupied intermediate squares.
+                    let mut start = a;
+                    let steps = ((len / 3.) as i32).max(1);
+                    for i in 1..=steps {
+                        let q = (a.0 + (z.0 - a.0) * i / steps, a.1 + (z.1 - a.1) * i / steps);
+                        let covered = b.occupied().into_iter().any(|sq| {
+                            let (u, v) = center(sq);
+                            (q.0 - u).pow(2) + (q.1 - v).pow(2) < (pad as i32).pow(2)
+                        });
+                        if covered || i == steps {
+                            if start != q
+                                && (!covered || (start.0 - q.0).abs() + (start.1 - q.1).abs() > 7)
+                            {
+                                line(dc, start, q, c, t)
+                            }
+                            start = q;
+                        }
+                    }
+                    for sign in [-0.55, 0.55] {
+                        line(
+                            dc,
+                            z,
+                            (
+                                z.0 - ((dx + sign * dy) * scale) as i32,
+                                z.1 - ((dy - sign * dx) * scale) as i32,
+                            ),
+                            c,
+                            t,
+                        );
+                    }
                 }
             }
-            let suffix = if s.stale { "?" } else { "" };
-            text(
-                dc,
-                z.0 - size / 2,
-                z.1 + if dy >= 0. { 2 } else { -size - 4 },
-                &format!("{}{suffix}", &hint.mv.to_string()[2..]),
-                color,
-                size,
-            );
         }
+        // Mark forks and pins at the edge, leaving piece centres readable.
+        let brush = SelectObject(dc, GetStockObject(HOLLOW_BRUSH));
+        let ring = |sq: Square, color: u32| {
+            let (u, v) = center(sq);
+            let rad = (r.n / 19).max(5);
+            let pen = CreatePen(PS_SOLID, (r.n / 240).max(1), color);
+            let prior = SelectObject(dc, pen);
+            Ellipse(dc, u - rad, v - rad, u + rad, v + rad);
+            SelectObject(dc, prior);
+            DeleteObject(pen);
+        };
+        for sq in b.pinned() {
+            ring(sq, 0xef79c9)
+        }
+        for sq in b.occupied() {
+            let victims = p.targets(sq).1;
+            if victims.len() >= 2 {
+                ring(sq, 0x36baff);
+                for v in victims {
+                    ring(v, 0x36baff)
+                }
+            }
+        }
+        for h in &s.hints {
+            if let Some(board) = p.boards.iter().find(|q| q.side_to_move() == h.side) {
+                if let Ok(m) = cozy_chess::util::parse_uci_move(board, &h.mv.to_string()) {
+                    let mut next = board.clone();
+                    if next.try_play(m).is_ok() {
+                        let after = Position {
+                            a: crate::position::cells(&next),
+                            flip: p.flip,
+                            boards: vec![next],
+                        };
+                        let targets = after.targets(h.mv.to).1;
+                        if targets.len() >= 2 {
+                            ring(h.mv.to, 0x36baff);
+                            for v in targets {
+                                ring(v, 0x36baff)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        SelectObject(dc, brush);
         for sq in p.threats() {
             let (cx, cy) = center(sq);
             let d = (r.n / 75).max(4);
@@ -703,6 +807,24 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
                 b.colors(Color::Black).len()
             );
         }
+        if let Some(h) = s.hints.first() {
+            if let Some(cp) = h.score {
+                label.push_str(&format!(
+                    "  {:+.2}",
+                    (if h.side == Color::White { cp } else { -cp }) as f32 / 100.
+                ))
+            }
+            for hint in &s.hints {
+                label.push_str(&format!("  {}", hint.mv));
+                if s.stale {
+                    label.push('?')
+                } else if s.hints.len() == 1 {
+                    if let Some(reply) = hint.reply {
+                        label.push_str(&format!(" → {reply}"))
+                    }
+                }
+            }
+        }
         let mut mon: MONITORINFO = zeroed();
         mon.cbSize = size_of::<MONITORINFO>() as u32;
         GetMonitorInfoW(
@@ -726,6 +848,9 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
         };
         panel = (x, yy);
     }
+    if s.pos.is_none() && s.status.starts_with("Доска найдена") {
+        text(dc, x, (y - size - 4).max(0), &label, 0x3abaff, size)
+    }
     if s.pos.is_some() || s.status.starts_with("Ошибка") {
         text(dc, panel.0, panel.1, &label, 0xffffff, size);
     }
@@ -741,12 +866,12 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
             left,
             top,
             right: left + 390,
-            bottom: top + 300,
+            bottom: top + 335,
         };
         let brush = CreateSolidBrush(0x241d19);
         FillRect(dc, &bounds, brush);
         DeleteObject(brush);
-        text(dc, left + 18, top + 14, "ChessHint   /   4.5", 0x91f78c, 23);
+        text(dc, left + 18, top + 14, "ChessHint   /   4.6", 0x91f78c, 23);
         let state = if s.status.is_empty() {
             format!("{} × {} px", r.n, r.n)
         } else {
@@ -760,7 +885,8 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
             0xf1d1b3,
             15,
         );
-        for (i, (shortcut, desc)) in [
+        let keys = crate::studio::keys();
+        for (i, (_shortcut, desc)) in [
             ("Ctrl+X", "Выбрать доску под мышью"),
             ("Ctrl+Alt+F", "Изменить ориентацию"),
             ("Ctrl+Alt+V", "Сменить режим"),
@@ -773,14 +899,21 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
                     "Anti ScreenShare ВЫКЛ"
                 },
             ),
-            ("Insert", "Закрыть панель"),
+            ("Insert", "Открыть Studio"),
+            ("Ctrl+Alt+G", "Закрыть панель"),
             ("Ctrl+Alt+Q", "Выйти из программы"),
         ]
         .iter()
         .enumerate()
         {
             let row = top + 81 + i as i32 * 29;
-            text(dc, left + 18, row, shortcut, 0x91f78c, 17);
+            let key = keys
+                .split(',')
+                .nth([0, 1, 2, 3, 6, 5, 7, 4][i])
+                .unwrap_or_default()
+                .replace("Key", "")
+                .replace("Digit", "");
+            text(dc, left + 18, row, &key, 0x91f78c, 14);
             text(dc, left + 134, row, desc, 0xffffff, 17);
         }
     }
@@ -851,6 +984,92 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> is
         _ => DefWindowProcW(hwnd, msg, wp, lp),
     }
 }
+unsafe fn dedicated_studio(hwnd: HWND) -> bool {
+    let mut title = [0u16; 256];
+    let n = GetWindowTextW(hwnd, title.as_mut_ptr(), 256);
+    String::from_utf16_lossy(&title[..n as usize]) == crate::studio::title()
+}
+unsafe extern "system" fn find_studio(hwnd: HWND, data: LPARAM) -> BOOL {
+    let mut title = [0u16; 256];
+    let len = GetWindowTextW(hwnd, title.as_mut_ptr(), 256);
+    if IsWindowVisible(hwnd) != 0
+        && String::from_utf16_lossy(&title[..len as usize]).starts_with(&crate::studio::title())
+    {
+        *(data as *mut HWND) = hwnd;
+        return 0;
+    }
+    1
+}
+unsafe fn toggle_studio(url: &str) {
+    let mut window: HWND = null_mut();
+    EnumWindows(Some(find_studio), &mut window as *mut HWND as LPARAM);
+    if !window.is_null() {
+        if GetForegroundWindow() == window && IsIconic(window) == 0 {
+            ShowWindow(window, SW_MINIMIZE);
+        } else {
+            ShowWindow(window, SW_RESTORE);
+            SetForegroundWindow(window);
+        }
+        return;
+    }
+    for key in ["ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"] {
+        if let Some(dir) = std::env::var_os(key) {
+            let path = PathBuf::from(dir).join("Microsoft/Edge/Application/msedge.exe");
+            if path.exists()
+                && std::process::Command::new(path)
+                    .arg(format!("--app={url}"))
+                    .arg("--window-size=1240,960")
+                    .arg("--no-first-run")
+                    .arg(format!(
+                        "--user-data-dir={}",
+                        crate::studio::root().join("StudioProfile").display()
+                    ))
+                    .spawn()
+                    .is_ok()
+            {
+                return;
+            }
+        }
+    }
+    let _ = std::process::Command::new("explorer.exe").arg(url).spawn();
+}
+
+unsafe fn register_keys(hwnd: HWND, spec: &str) -> Result<(), usize> {
+    let set = crate::studio::parse_keys(spec)?;
+    for (i, (mods, vk)) in set.into_iter().enumerate() {
+        if RegisterHotKey(hwnd, i as i32 + 1, mods | MOD_NOREPEAT, vk) == 0 {
+            for id in 1..=i as i32 {
+                UnregisterHotKey(hwnd, id);
+            }
+            return Err(i);
+        }
+    }
+    Ok(())
+}
+unsafe fn update_keys(hwnd: HWND, current: &mut String, new: String) -> String {
+    for i in 1..=8 {
+        UnregisterHotKey(hwnd, i);
+    }
+    let result = register_keys(hwnd, &new);
+    if result.is_ok() {
+        let _ = std::fs::create_dir_all(crate::studio::root());
+        if std::fs::write(crate::studio::root().join("hotkeys.txt"), &new).is_ok() {
+            *current = new;
+            return "ok".into();
+        }
+        for i in 1..=8 {
+            UnregisterHotKey(hwnd, i);
+        }
+    }
+    if register_keys(hwnd, current).is_err() {
+        report("Failed to restore global shortcuts");
+        PostQuitMessage(1);
+    }
+    result
+        .err()
+        .map_or_else(|| "file".into(), |i| i.to_string())
+}
+
 pub fn run() {
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -885,33 +1104,24 @@ pub fn run() {
             report("Windows не подтвердила исключение из записи. Показ отключён.");
             return;
         }
-        if RegisterHotKey(hwnd, 6, MOD_NOREPEAT, VK_INSERT as u32) == 0 {
-            report(
-                "Insert уже используется. Закройте предыдущий экземпляр или освободите клавишу.",
-            );
-            DestroyWindow(hwnd);
-            return;
-        }
-        if RegisterHotKey(hwnd, 7, MOD_NOREPEAT | MOD_CONTROL | MOD_ALT, b'S' as u32) == 0 {
-            report("Занята комбинация Anti ScreenShare Ctrl+Alt+S. Освободите сочетание и запустите программу снова.");
-            DestroyWindow(hwnd);
-            return;
-        }
-        let mut warning = String::new();
-        for (i, key) in b"XFVPQ".iter().enumerate() {
-            let mods = MOD_NOREPEAT | MOD_CONTROL | if i == 0 { 0 } else { MOD_ALT };
-            if RegisterHotKey(hwnd, i as i32 + 1, mods, *key as u32) == 0 {
-                if *key == b'Q' {
-                    report("Занята комбинация выхода Ctrl+Alt+Q. Запуск отменён.");
-                    DestroyWindow(hwnd);
-                    return;
-                }
-                warning.push_str(&format!("Hotkey unavailable: {}\n", *key as char));
+        let mut shortcuts = crate::studio::keys();
+        if let Err(i) = register_keys(hwnd, &shortcuts) {
+            if shortcuts != crate::studio::DEFAULTS
+                && register_keys(hwnd, crate::studio::DEFAULTS).is_ok()
+            {
+                shortcuts = crate::studio::DEFAULTS.into();
+                let _ = std::fs::write(crate::studio::root().join("hotkeys.txt"), &shortcuts);
+            } else {
+                report(&format!(
+                    "Занята клавиша {}. Проверьте hotkeys.txt",
+                    shortcuts.split(',').nth(i).unwrap_or_default()
+                ));
+                DestroyWindow(hwnd);
+                return;
             }
         }
-        report(&format!(
-            "Windows accepted WDA_EXCLUDEFROMCAPTURE. Check the recording backend.\n{warning}"
-        ));
+        report("ChessHint ready");
+        let mut studio = None;
         let shared = Shared::default();
         let worker_screen = shared.clone();
         let (tx, rx) = channel();
@@ -924,7 +1134,40 @@ pub fn run() {
         let mut msg: MSG = zeroed();
         let mut first = true;
         let mut hovered = None;
+        let mut window_check = Instant::now();
         'main: loop {
+            if let Some((new, tx)) = crate::studio::REQUEST.lock().unwrap().take() {
+                let _ = tx.send(update_keys(hwnd, &mut shortcuts, new));
+                shared.lock().unwrap().dirty = true;
+            }
+            if studio.is_some() && window_check.elapsed() > Duration::from_millis(450) {
+                window_check = Instant::now();
+                let mut h: HWND = null_mut();
+                EnumWindows(Some(find_studio), &mut h as *mut HWND as LPARAM);
+                if !h.is_null() {
+                    let style = GetWindowLongW(h, GWL_EXSTYLE) as u32;
+                    if style & WS_EX_TOOLWINDOW == 0 && dedicated_studio(h) {
+                        SetWindowLongW(
+                            h,
+                            GWL_EXSTYLE,
+                            ((style & !WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW) as i32,
+                        );
+                        SetWindowPos(
+                            h,
+                            null_mut(),
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_FRAMECHANGED
+                                | SWP_NOMOVE
+                                | SWP_NOSIZE
+                                | SWP_NOZORDER
+                                | SWP_NOACTIVATE,
+                        );
+                    }
+                }
+            }
             while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
                 if msg.message == WM_QUIT {
                     break 'main;
@@ -940,7 +1183,17 @@ pub fn run() {
                         3 => Action::Training,
                         4 => Action::Pause,
                         5 => break 'main,
-                        6 => Action::Help,
+                        8 => Action::Help,
+                        6 => {
+                            if studio.is_none() {
+                                studio =
+                                    engine_path().and_then(|path| crate::studio::start(path).ok())
+                            }
+                            if let Some(ref url) = studio {
+                                toggle_studio(url);
+                            }
+                            continue;
+                        }
                         7 => {
                             let private = !private_mode();
                             if !switch_capture(hwnd, private) {

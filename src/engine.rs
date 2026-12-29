@@ -9,6 +9,8 @@ use std::{
 pub struct Hint {
     pub side: Color,
     pub mv: Move,
+    pub reply: Option<Move>,
+    pub score: Option<i32>,
 }
 pub struct Engine {
     child: Child,
@@ -77,6 +79,7 @@ impl Engine {
         self.send(&format!(
             "setoption name MultiPV value {n}\nposition fen {b}\ngo movetime 110"
         ))?;
+        let mut answers = [None; 5];
         let mut options: [Option<(i32, Move)>; 5] = [None; 5];
         loop {
             let l = self.line()?;
@@ -116,7 +119,12 @@ impl Engine {
                 }
                 if let Ok(legal) = parse_uci_move(b, &chosen) {
                     if b.is_legal(legal) {
+                        let idx = options
+                            .iter()
+                            .position(|v| v.is_some_and(|(_, m)| m.to_string() == chosen));
                         return Ok(Some(Hint {
+                            reply: idx.and_then(|i| answers[i]),
+                            score: options[0].map(|p| p.0),
                             side: b.side_to_move(),
                             mv: chosen.parse::<Move>().unwrap(),
                         }));
@@ -128,8 +136,18 @@ impl Engine {
                 .and_then(|s| s.parse::<usize>().ok())
                 .filter(|&v| (1..=5).contains(&v))
             {
+                answers[idx - 1] = a
+                    .iter()
+                    .position(|v| *v == "pv")
+                    .and_then(|i| a.get(i + 2))
+                    .and_then(|v| v.parse::<Move>().ok());
                 options[idx - 1] = get("cp")
                     .and_then(|v| v.parse::<i32>().ok())
+                    .or_else(|| {
+                        get("mate")
+                            .and_then(|v| v.parse::<i32>().ok())
+                            .map(|n| n.signum() * 10000)
+                    })
                     .zip(get("pv").and_then(|v| v.parse::<Move>().ok()));
             }
         }

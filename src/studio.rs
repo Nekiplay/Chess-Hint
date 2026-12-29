@@ -1,0 +1,239 @@
+use crate::{
+    engine::Engine,
+    position::{cells, Position},
+};
+use cozy_chess::{Board, GameStatus};
+use std::{
+    io::{BufRead, BufReader, Write},
+    net::TcpListener,
+    path::PathBuf,
+    time::Duration,
+};
+pub fn root() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("ChessHint")
+}
+pub fn record(old: Option<&Position>, p: &Position) {
+    let Some(old) = old else { return };
+    if old.a == p.a {
+        return;
+    }
+    for b in &old.boards {
+        let mut mv = None;
+        b.generate_moves(|moves| {
+            for m in moves {
+                let mut next = b.clone();
+                next.play_unchecked(m);
+                if cells(&next) == p.a {
+                    mv = Some((cozy_chess::util::display_uci_move(b, m).to_string(), next));
+                    return true;
+                }
+            }
+            false
+        });
+        if let Some((m, next)) = mv {
+            let _ = std::fs::create_dir_all(root());
+            let file = root().join("last.tsv");
+            let prior = std::fs::read_to_string(&file).unwrap_or_default();
+            let mut text = if *b != Board::default()
+                && prior
+                    .lines()
+                    .last()
+                    .is_some_and(|s| s.ends_with(&b.to_string()))
+            {
+                prior
+            } else {
+                format!("start\t{b}\n")
+            };
+            text.push_str(&format!("{m}\t{next}\n"));
+            let _ = std::fs::write(file, text);
+            return;
+        }
+    }
+}
+pub fn title() -> String {
+    format!("ChessHint Studio · {}", std::process::id())
+}
+pub fn start(path: PathBuf) -> std::io::Result<String> {
+    use std::hash::{BuildHasher, RandomState};
+    let listener =
+        TcpListener::bind("127.0.0.1:43678").or_else(|_| TcpListener::bind("127.0.0.1:0"))?;
+    let host = listener.local_addr()?.to_string();
+    let token = format!(
+        "{:016x}{:016x}",
+        RandomState::new().hash_one(1),
+        RandomState::new().hash_one(2)
+    );
+    let url = format!("http://{host}/{token}/");
+    std::thread::spawn(move || {
+        let mut engine = None;
+        for mut client in listener.incoming().flatten() {
+            let _ = client.set_read_timeout(Some(Duration::from_secs(2)));
+            let _ = client.set_write_timeout(Some(Duration::from_secs(2)));
+            let mut buf = BufReader::new(&client);
+            let mut first = String::new();
+            if buf.read_line(&mut first).is_err() {
+                continue;
+            }
+            let method = if first.starts_with("POST ") {
+                "POST"
+            } else {
+                "GET"
+            };
+            let Some(route) = first
+                .strip_prefix(&format!("{method} /{token}/"))
+                .and_then(|s| s.split_once(' '))
+                .map(|s| s.0)
+            else {
+                continue;
+            };
+            let mut local = false;
+            for line in buf.lines().take(64).map_while(Result::ok) {
+                if line.is_empty() {
+                    break;
+                }
+                if line.eq_ignore_ascii_case(&format!("Host: {host}")) {
+                    local = true
+                }
+            }
+            if !local {
+                continue;
+            }
+            let (kind, body) = match route {
+                "" => (
+                    "text/html",
+                    include_str!("../ui/index.html").replace(
+                        "<title>ChessHint Studio</title>",
+                        &format!("<title>{}</title>", title()),
+                    ),
+                ),
+                "chess.js" => (
+                    "text/javascript",
+                    include_str!("../ui/chess.js").to_string(),
+                ),
+                "app.js" => ("text/javascript", include_str!("../ui/app.js").to_string()),
+                "keys" => ("text/plain", keys()),
+                s if method == "POST" && s.starts_with("keys?") && s.len() < 210 => {
+                    ("text/plain", change(&s[5..]))
+                }
+                "last" => (
+                    "text/plain",
+                    std::fs::read_to_string(root().join("last.tsv")).unwrap_or_default(),
+                ),
+                _ => {
+                    let Some(b) = route
+                        .strip_prefix("eval?")
+                        .and_then(|s| s.replace('_', " ").parse::<Board>().ok())
+                    else {
+                        continue;
+                    };
+                    if engine.is_none() {
+                        engine = Engine::start(&path).ok()
+                    }
+                    let value = match b.status() {
+                        GameStatus::Won => "-10000 - -".into(),
+                        GameStatus::Drawn => "0 - -".into(),
+                        _ => match engine
+                            .as_mut()
+                            .and_then(|e| e.suggest(&b, false).ok().flatten())
+                        {
+                            Some(h) => format!(
+                                "{} {} {}",
+                                h.score.map_or("NaN".into(), |s| s.to_string()),
+                                h.mv,
+                                h.reply.map_or("-".into(), |m| m.to_string())
+                            ),
+                            None => {
+                                engine = None;
+                                "error".into()
+                            }
+                        },
+                    };
+                    ("text/plain", value)
+                }
+            };
+            let _=write!(client,"HTTP/1.1 200 OK\r\nContent-Type: {kind}; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\n\r\n{body}",body.len());
+        }
+    });
+    Ok(url)
+}
+
+pub const DEFAULTS:&str="Ctrl+KeyX,Ctrl+Alt+KeyF,Ctrl+Alt+KeyV,Ctrl+Alt+KeyP,Ctrl+Alt+KeyQ,Insert,Ctrl+Alt+KeyS,Ctrl+Alt+KeyG";
+pub fn parse_keys(spec: &str) -> Result<Vec<(u32, u32)>, usize> {
+    let mut out = Vec::new();
+    for (i, key) in spec.split(',').enumerate() {
+        let mut parts = key.split('+');
+        let code = parts.next_back().ok_or(i)?;
+        let mut mods = 0;
+        for m in parts {
+            mods |= match m {
+                "Alt" => 1,
+                "Ctrl" => 2,
+                "Shift" => 4,
+                _ => return Err(i),
+            }
+        }
+        let vk = match code {
+            "Insert" => 45,
+            "Home" => 36,
+            "End" => 35,
+            "PageUp" => 33,
+            "PageDown" => 34,
+            _ if code.starts_with('F') => {
+                111 + code[1..]
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|n| (1..=11).contains(n))
+                    .ok_or(i)?
+            }
+            _ if mods & 3 != 0 => {
+                let k = code
+                    .strip_prefix("Key")
+                    .or_else(|| code.strip_prefix("Digit"))
+                    .ok_or(i)?;
+                if k.len() != 1 || !k.as_bytes()[0].is_ascii_alphanumeric() {
+                    return Err(i);
+                }
+                k.as_bytes()[0].to_ascii_uppercase() as u32
+            }
+            _ => return Err(i),
+        };
+        if out.contains(&(mods, vk)) {
+            return Err(i);
+        }
+        out.push((mods, vk));
+    }
+    if out.len() != 8 {
+        return Err(0);
+    }
+    Ok(out)
+}
+pub fn keys() -> String {
+    std::fs::read_to_string(root().join("hotkeys.txt"))
+        .ok()
+        .filter(|s| parse_keys(s).is_ok())
+        .unwrap_or_else(|| DEFAULTS.into())
+}
+pub static REQUEST: std::sync::Mutex<Option<(String, std::sync::mpsc::Sender<String>)>> =
+    std::sync::Mutex::new(None);
+fn change(spec: &str) -> String {
+    if let Err(i) = parse_keys(spec) {
+        return i.to_string();
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    *REQUEST.lock().unwrap() = Some((spec.into(), tx));
+    rx.recv_timeout(Duration::from_secs(3))
+        .unwrap_or_else(|_| "timeout".into())
+}
+#[test]
+fn shortcuts() {
+    assert_eq!(parse_keys(DEFAULTS).unwrap()[5], (0, 45));
+    assert_eq!(parse_keys(&DEFAULTS.replace("Insert", "Ctrl+KeyX")), Err(5));
+    assert_eq!(parse_keys(&DEFAULTS.replace("Insert", "KeyA")), Err(5));
+    assert_eq!(
+        parse_keys(&DEFAULTS.replace("Insert", "Shift+F8")).unwrap()[5],
+        (4, 119)
+    )
+}

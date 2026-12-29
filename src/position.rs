@@ -87,7 +87,12 @@ impl Position {
                     score += (if p.is_ascii_uppercase() { 1 } else { -1 }) * (i as i32 / 8 * 2 - 7);
                 }
             }
-            score < 0
+            // Material balance ceases to be orientation evidence in endings.
+            if raw.iter().filter(|&&c| c != b'.').count() <= 8 {
+                old.is_some_and(|p| p.flip)
+            } else {
+                score < 0
+            }
         });
         if let Some(prev) = old {
             let mut view = raw;
@@ -238,6 +243,13 @@ mod tests {
         }
     }
 
+    #[test]
+    fn b_pawn_advances_toward_rank_four() {
+        let b: Board = "8/4k3/2R5/2P5/5KP1/8/8/r7 w - - 0 1".parse().unwrap();
+        let p = Position::read(cells(&b), None, None).unwrap();
+        assert!(!p.flip);
+        assert!(p.targets(Square::G4).0.has(Square::G5));
+    }
     #[test]
     fn queen_on_d3() {
         let b: Board = "r1b1k2r/pp3ppp/3bpn2/3qN3/3P4/1PpQ4/P4PPP/R1B1KB1R w - - 0 1"

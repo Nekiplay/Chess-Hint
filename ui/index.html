@@ -1,0 +1,316 @@
+<!doctype html><meta charset="utf-8" /><meta
+  name="viewport"
+  content="width=device-width,initial-scale=1"
+/><title>ChessHint Studio</title>
+<style>
+  * {
+    box-sizing: border-box;
+  }
+  body {
+    margin: 0 auto;
+    padding: 24px;
+    max-width: 1220px;
+    background: #101519;
+    color: #edf2f0;
+    font: 15px/1.5 system-ui;
+  }
+  header,
+  nav,
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  header {
+    margin-bottom: 20px;
+    justify-content: space-between;
+  }
+  strong {
+    font-size: 23px;
+    letter-spacing: -0.7px;
+  }
+  b,
+  em {
+    color: #86e2bd;
+    font-style: normal;
+  }
+  main {
+    display: grid;
+    grid-template-columns: 1.55fr 1fr;
+    gap: 24px;
+  }
+  #board {
+    position: relative;
+    display: grid;
+    grid-template-columns: repeat(8, 1fr);
+    aspect-ratio: 1;
+    overflow: hidden;
+    border-radius: 12px;
+    container-type: inline-size;
+  }
+  #board div {
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    background: #eadfc8;
+    position: relative;
+    font:
+      10cqw/1 "Segoe UI Symbol",
+      "DejaVu Sans";
+    color: #1b222a;
+  }
+  #board div.d {
+    background: #78998f;
+  }
+  #board div.w {
+    color: #fff9eb;
+    text-shadow: 0 2px 3px #162429;
+    -webkit-text-stroke: 0.22cqw #253231;
+  }
+  #board div.sel {
+    background: #f9c46c;
+  }
+  #board div.hit {
+    box-shadow: inset 0 0 0 0.65cqw #c94848;
+  }
+  #board div.pin {
+    box-shadow: inset 0 0 0 0.65cqw #9957db;
+  }
+  #board div.dot:after {
+    content: "";
+    position: absolute;
+    background: #14303477;
+    width: 25%;
+    aspect-ratio: 1;
+    border-radius: 100%;
+  }
+  svg {
+    position: absolute;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    inset: 0;
+  }
+  button,
+  input,
+  select {
+    background: #283238;
+    color: inherit;
+    border: 1px solid #39474d;
+    border-radius: 9px;
+    padding: 9px 13px;
+    font: inherit;
+    cursor: pointer;
+  }
+  button:hover,
+  button.active {
+    background: #41565c;
+  }
+  button.primary {
+    background: #8ee4bf;
+    color: #10352b;
+    font-weight: 650;
+  }
+  section,
+  details {
+    background: #1b2329;
+    padding: 18px;
+    border: 1px solid #303c42;
+    border-radius: 14px;
+    margin-bottom: 12px;
+  }
+  summary {
+    cursor: pointer;
+  }
+  h3 {
+    margin: 0 0 12px;
+    font-size: 16px;
+  }
+  .split {
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 5px 0;
+  }
+  .muted,
+  small {
+    color: #aac0c3;
+  }
+  #list {
+    max-height: 134px;
+    overflow: auto;
+  }
+  #list button {
+    border: 0;
+    padding: 4px 8px;
+    margin: 2px;
+  }
+  .bar {
+    height: 6px;
+    border-radius: 9px;
+    background: #415059;
+    overflow: hidden;
+    margin: 12px 0;
+  }
+  #fill {
+    height: 100%;
+    background: #a1e4c4;
+    width: 50%;
+  }
+  input {
+    width: 148px;
+  }
+  #actions {
+    margin: 12px 0;
+  }
+  #status {
+    min-height: 26px;
+  }
+  @media (max-width: 850px) {
+    main {
+      grid-template-columns: 1fr;
+    }
+    body {
+      padding: 12px;
+    }
+  }
+  dialog {
+    background: #1b2329;
+    color: #edf2f0;
+    border: 1px solid #495961;
+    border-radius: 16px;
+    width: min(510px, 94vw);
+    max-height: 88vh;
+    overflow: auto;
+    padding: 24px;
+  }
+  dialog::backdrop {
+    background: #090f14bb;
+  }
+  dialog label {
+    align-items: center;
+  }
+  dialog h3 {
+    margin: 12px 0;
+  }
+  dialog nav {
+    margin-top: 12px;
+  }
+  dialog input {
+    width: 195px;
+  }
+  dialog .split {
+    padding: 3px 0;
+  }
+  dialog input,
+  dialog select {
+    padding: 6px 10px;
+  }
+  #guides {
+    width: auto;
+  }
+  #board div.d {
+    background: var(--dark, #78998f);
+  }
+  #board div:not(.d):not(.sel) {
+    background: var(--light, #eadfc8);
+  }
+  #board div.sel {
+    background: #fac870;
+  }
+  #board div[data-label]:before {
+    content: attr(data-label);
+    font: 600 1.65cqw system-ui;
+    color: #16242d;
+    position: absolute;
+    bottom: 2px;
+    left: 3px;
+    text-shadow: none;
+    -webkit-text-stroke: 0;
+  }
+  #board div.d:before {
+    color: #fff;
+  }
+  #board div[data-label=""]:before {
+    display: none;
+  }
+</style>
+<header>
+  <strong><b>♞</b> ChessHint <span class="muted">Studio</span></strong>
+  <nav>
+    <button id="bot" class="primary"></button><button id="new"></button
+    ><button id="replay"></button><button id="load"></button
+    ><button id="gear">⚙</button><button id="flag"></button>
+  </nav>
+</header>
+<main>
+  <article>
+    <div id="board"></div>
+    <div class="bar"><div id="fill"></div></div>
+    <div class="split"><b id="status"></b><span id="score"></span></div>
+    <nav id="actions">
+      <button id="prev">←</button><button id="next">→</button
+      ><button id="flip">↻</button><button id="auto" class="primary"></button
+      ><button id="branch"></button>
+    </nav>
+    <small id="legend"></small>
+  </article>
+  <aside>
+    <section>
+      <h3 id="tactics"></h3>
+      <div id="pv"></div>
+      <div id="patterns"></div>
+    </section>
+    <section>
+      <div class="split">
+        <h3 id="moves"></h3>
+        <button id="save">PGN ↓</button>
+      </div>
+      <div id="list"></div>
+    </section>
+    <section>
+      <div class="split">
+        <h3 id="stats"></h3>
+        <select id="side">
+          <option value="w">♔</option>
+          <option value="b">♚</option>
+        </select>
+      </div>
+      <div id="numbers"></div>
+    </section>
+    <dialog id="prefs">
+      <div class="split">
+        <h3 id="settings"></h3>
+        <button id="close">✕</button>
+      </div>
+      <label class="split"
+        ><span id="choose"></span
+        ><select id="player">
+          <option value="w">♔</option>
+          <option value="b">♚</option>
+        </select></label
+      >
+      <label class="split"
+        ><span id="show"></span><input type="checkbox" id="guides" checked
+      /></label>
+      <label class="split"
+        ><span id="theme"></span
+        ><select id="skin">
+          <option>Jade</option>
+          <option>Walnut</option>
+          <option>Slate</option>
+        </select></label
+      >
+      <h3 id="overlay"></h3>
+      <div id="global"></div>
+      <small id="note"></small>
+      <nav><button id="commit"></button><button id="defaults"></button></nav>
+      <h3 id="shortcuts"></h3>
+      <div id="keys"></div>
+      <small id="tip"></small>
+      <p><button id="begin" class="primary"></button></p>
+    </dialog>
+  </aside>
+</main>
+<script type="module" src="app.js"></script>

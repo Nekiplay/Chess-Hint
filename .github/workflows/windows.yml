@@ -23,6 +23,7 @@ jobs:
           New-Item -ItemType Directory dist
           Copy-Item target/release/chess-hint.exe dist/ChessHint.exe
           Copy-Item README.md dist/
+          Copy-Item ui/chess.LICENSE dist/
           Copy-Item vendor/stockfish dist/stockfish-source -Recurse
           Get-FileHash dist/ChessHint.exe
       - uses: actions/upload-artifact@v4
