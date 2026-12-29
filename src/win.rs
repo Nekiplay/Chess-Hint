@@ -964,7 +964,7 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
             dc,
             left + 18,
             top + 14,
-            "ChessHint   /   4.6.8",
+            "ChessHint   /   4.6.9",
             0x91f78c,
             23,
         );
@@ -1080,11 +1080,6 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> is
         _ => DefWindowProcW(hwnd, msg, wp, lp),
     }
 }
-unsafe fn dedicated_studio(hwnd: HWND) -> bool {
-    let mut title = [0u16; 256];
-    let n = GetWindowTextW(hwnd, title.as_mut_ptr(), 256);
-    String::from_utf16_lossy(&title[..n as usize]) == crate::studio::title()
-}
 unsafe extern "system" fn find_studio(hwnd: HWND, data: LPARAM) -> BOOL {
     let mut title = [0u16; 256];
     let len = GetWindowTextW(hwnd, title.as_mut_ptr(), 256);
@@ -1108,26 +1103,18 @@ unsafe fn toggle_studio(url: &str) {
         }
         return;
     }
-    for key in ["ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"] {
-        if let Some(dir) = std::env::var_os(key) {
-            let path = PathBuf::from(dir).join("Microsoft/Edge/Application/msedge.exe");
-            if path.exists()
-                && std::process::Command::new(path)
-                    .arg(format!("--app={url}"))
-                    .arg("--window-size=1240,960")
-                    .arg("--no-first-run")
-                    .arg(format!(
-                        "--user-data-dir={}",
-                        crate::studio::root().join("StudioProfile").display()
-                    ))
-                    .spawn()
-                    .is_ok()
-            {
-                return;
-            }
-        }
+    // Delegate the local HTTP URL to the user's Windows protocol handler.
+    let result = windows_sys::Win32::UI::Shell::ShellExecuteW(
+        null_mut(),
+        wide("open").as_ptr(),
+        wide(url).as_ptr(),
+        null(),
+        null(),
+        SW_SHOWNORMAL,
+    ) as isize;
+    if result <= 32 {
+        report(&format!("Не удалось открыть Studio. Проверьте браузер по умолчанию для HTTP в Windows. Код {result}."));
     }
-    let _ = std::process::Command::new("explorer.exe").arg(url).spawn();
 }
 
 unsafe fn register_keys(hwnd: HWND, spec: &str) -> Result<(), usize> {
@@ -1230,39 +1217,10 @@ pub fn run() {
         let mut msg: MSG = zeroed();
         let mut first = true;
         let mut hovered = None;
-        let mut window_check = Instant::now();
         'main: loop {
             if let Some((new, tx)) = crate::studio::REQUEST.lock().unwrap().take() {
                 let _ = tx.send(update_keys(hwnd, &mut shortcuts, new));
                 shared.lock().unwrap().dirty = true;
-            }
-            if studio.is_some() && window_check.elapsed() > Duration::from_millis(450) {
-                window_check = Instant::now();
-                let mut h: HWND = null_mut();
-                EnumWindows(Some(find_studio), &mut h as *mut HWND as LPARAM);
-                if !h.is_null() {
-                    let style = GetWindowLongW(h, GWL_EXSTYLE) as u32;
-                    if style & WS_EX_TOOLWINDOW == 0 && dedicated_studio(h) {
-                        SetWindowLongW(
-                            h,
-                            GWL_EXSTYLE,
-                            ((style & !WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW) as i32,
-                        );
-                        SetWindowPos(
-                            h,
-                            null_mut(),
-                            0,
-                            0,
-                            0,
-                            0,
-                            SWP_FRAMECHANGED
-                                | SWP_NOMOVE
-                                | SWP_NOSIZE
-                                | SWP_NOZORDER
-                                | SWP_NOACTIVATE,
-                        );
-                    }
-                }
             }
             while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
                 if msg.message == WM_QUIT {
