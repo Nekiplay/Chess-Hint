@@ -117,6 +117,17 @@ impl Image {
                 y: y.clamp(0, self.h - n),
                 n,
             };
+            // A well supported full grid suppresses offsets from the same
+            // intersections. Keep other scales to allow thumbnails nearby.
+            if result.iter().any(|(a, merit)| {
+                *merit > 1080
+                    && self.score(*a) >= 58
+                    && (r.n - a.n).abs() <= 12
+                    && (a.x - r.x).abs() < r.n * 4 / 5
+                    && (a.y - r.y).abs() < r.n * 4 / 5
+            }) {
+                continue;
+            }
             if result
                 .iter()
                 .any(|(a, _)| (a.x - r.x).abs() < 3 && (a.y - r.y).abs() < 3 && a.n == r.n)
@@ -124,7 +135,10 @@ impl Image {
                 continue;
             }
             let mut best = (r, 0);
-            for delta in -6..=6 {
+            for delta in [0, -1, 1, -2, 2, -3, 3, -4, 4, -5, 5, -6, 6] {
+                if best.1 >= 1330 {
+                    break;
+                }
                 let side = n + delta;
                 if side < 128 || side > self.w.min(self.h) {
                     continue;
@@ -308,6 +322,28 @@ mod tests {
                 im.pixels[((y + r.y) * im.w + x + r.x) as usize] = colors[i as usize];
             }
         }
+    }
+    #[test]
+    fn full_desktop_with_five_boards() {
+        let mut im = Image {
+            w: 1920,
+            h: 1080,
+            pixels: vec![0x1d1d1d; 1920 * 1080],
+        };
+        for (n, x, y) in [
+            (608, 340, 122),
+            (192, 340, 806),
+            (192, 550, 806),
+            (192, 760, 806),
+            (447, 1330, 180),
+        ] {
+            draw(&mut im, Rect { x, y, n }, n != 608);
+        }
+        let start = std::time::Instant::now();
+        let results = im.detect();
+        println!("1920x1080 scan {:?}", start.elapsed());
+        assert_eq!(results[0].n, 608);
+        assert_eq!(results.len(), 5);
     }
     #[test]
     fn resized_with_thumbnails() {
