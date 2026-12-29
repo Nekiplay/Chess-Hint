@@ -136,6 +136,56 @@ impl Position {
         }
         Some(Self { a, flip, boards })
     }
+    /// Destinations and captures for the hovered piece. When previewing
+    /// the opposite colour, a null move clears any en passant privilege.
+    pub fn targets(&self, from: Square) -> (BitBoard, BitBoard) {
+        let empty = (BitBoard::EMPTY, BitBoard::EMPTY);
+        let b = &self.boards[0];
+        let Some(side) = b.color_on(from) else {
+            return empty;
+        };
+        let alternate;
+        let board = if let Some(active) = self
+            .boards
+            .iter()
+            .find(|board| board.side_to_move() == side)
+        {
+            active
+        } else {
+            let Some(other) = b.null_move() else {
+                return empty;
+            };
+            alternate = other;
+            &alternate
+        };
+        let mut dest = BitBoard::EMPTY;
+        let mut captures = BitBoard::EMPTY;
+        board.generate_moves_for(from.bitboard(), |moves| {
+            for m in moves {
+                // In cozy-chess castling points at the friendly rook.
+                let to = if board.color_on(m.to) == Some(side) {
+                    Square::new(
+                        if m.to.file() > from.file() {
+                            File::G
+                        } else {
+                            File::C
+                        },
+                        from.rank(),
+                    )
+                } else {
+                    m.to
+                };
+                dest |= to.bitboard();
+                if board.color_on(to) == Some(!side)
+                    || (board.piece_on(from) == Some(Piece::Pawn) && from.file() != to.file())
+                {
+                    captures |= to.bitboard();
+                }
+            }
+            false
+        });
+        (dest, captures)
+    }
     pub fn threats(&self) -> BitBoard {
         let b = &self.boards[0];
         let occ = b.occupied();
@@ -158,6 +208,55 @@ impl Position {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn queen_on_d3() {
+        let b: Board = "r1b1k2r/pp3ppp/3bpn2/3qN3/3P4/1PpQ4/P4PPP/R1B1KB1R w - - 0 1"
+            .parse()
+            .unwrap();
+        let p = Position::read(cells(&b), None, None).unwrap();
+        let (moves, takes) = p.targets(Square::D3);
+        assert_eq!(moves.len(), 17);
+        assert_eq!(takes, Square::H7.bitboard() | Square::C3.bitboard());
+        assert!(!moves.has(Square::D4));
+        assert_eq!(p.targets(Square::D2).0, BitBoard::EMPTY);
+    }
+
+    #[test]
+    fn castle_pin_and_en_passant() {
+        for (fen, from, want, skip) in [
+            (
+                "4k3/8/8/8/8/8/8/R3K2R w KQ - 0 1",
+                Square::E1,
+                Square::G1,
+                Square::H1,
+            ),
+            (
+                "k3r3/8/8/8/8/8/4R3/4K3 w - - 0 1",
+                Square::E2,
+                Square::E3,
+                Square::F2,
+            ),
+            (
+                "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 2",
+                Square::E5,
+                Square::D6,
+                Square::D5,
+            ),
+        ] {
+            let b: Board = fen.parse().unwrap();
+            let p = Position {
+                a: cells(&b),
+                flip: false,
+                boards: vec![b],
+            };
+            let (moves, takes) = p.targets(from);
+            assert!(moves.has(want) && !moves.has(skip));
+            if from == Square::E5 {
+                assert!(takes.has(want))
+            }
+        }
+    }
+
     #[test]
     fn turn_and_flip() {
         let mut b = Board::default();

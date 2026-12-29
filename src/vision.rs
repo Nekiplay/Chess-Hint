@@ -6,6 +6,30 @@ pub struct Rect {
     pub n: i32,
 }
 impl Rect {
+    pub fn square(self, x: i32, y: i32, flip: bool) -> Option<cozy_chess::Square> {
+        let (dx, dy) = (x - self.x, y - self.y);
+        if !(0..self.n).contains(&dx) || !(0..self.n).contains(&dy) {
+            return None;
+        }
+        let index = (dy * 8 / self.n) * 8 + dx * 8 / self.n;
+        Some(cozy_chess::Square::index(
+            (index ^ if flip { 7 } else { 56 }) as usize,
+        ))
+    }
+
+    pub fn locate(self, boxes: &[Self], lost: bool) -> Option<Self> {
+        if self.n == 0 {
+            return boxes.first().copied();
+        }
+        boxes.iter().find(|r| r.near(self)).copied().or_else(|| {
+            if lost && boxes.len() == 1 {
+                Some(boxes[0])
+            } else {
+                None
+            }
+        })
+    }
+
     pub fn near(self, b: Self) -> bool {
         let d = (self.n.min(b.n) / 9).max(5);
         [
@@ -201,6 +225,8 @@ impl Image {
             let mut f = [0f32; 512];
             let mut dark = 0;
             let mut core = 0;
+            let mut rim_min = 255;
+            let mut rim_max = 0;
             let mut low = 255;
             let mut high = 0;
             for y in 0..32 {
@@ -216,6 +242,13 @@ impl Image {
                     if (7..25).contains(&x) && (6..26).contains(&y) {
                         low = low.min(lum);
                         high = high.max(lum);
+                    }
+                    // A legal-move dot only changes the centre. Sample a band
+                    // beyond its radius, away from edge coordinates and rings.
+                    let d2 = (2 * x - 31).pow(2) + (2 * y - 31).pow(2);
+                    if (14 * 14..=24 * 24).contains(&d2) {
+                        rim_min = rim_min.min(lum);
+                        rim_max = rim_max.max(lum);
                     }
                     let [b, g, red, _] = v.to_le_bytes();
                     if lum < 115 {
@@ -236,7 +269,7 @@ impl Image {
                     }
                 }
             }
-            if core < 23 && high - low < 48 {
+            if rim_max - rim_min < 24 || (core < 23 && high - low < 48) {
                 continue;
             }
             if dark > 700 {
@@ -276,8 +309,16 @@ fn fixtures() {
         let n = name.split('-').last().unwrap().parse::<i32>().unwrap();
         let data = std::fs::read(&path).unwrap();
         let im = Image {
-            w: n + 300,
-            h: n + 70,
+            w: if name.starts_with("browser-") {
+                806
+            } else {
+                n + 300
+            },
+            h: if name.starts_with("browser-") {
+                400
+            } else {
+                n + 70
+            },
             pixels: data[64..]
                 .chunks_exact(4)
                 .map(|p| u32::from_le_bytes(p.try_into().unwrap()))
@@ -304,7 +345,8 @@ fn fixtures() {
         det / total,
         read / total
     );
-    assert!(ok * 100 >= total * 95);
+    assert!(total > 0);
+    assert_eq!(ok, total);
 }
 
 #[cfg(test)]
@@ -323,6 +365,54 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn small_browser_hover_and_reacquire() {
+        use cozy_chess::Square;
+        let old = Rect { x: 3, y: 4, n: 608 };
+        let r = Rect {
+            x: 150,
+            y: 123,
+            n: 256,
+        };
+        let mut im = Image {
+            w: 806,
+            h: 400,
+            pixels: vec![0x1d1d1d; 806 * 400],
+        };
+        draw(&mut im, r, false);
+        let boxes = im.detect();
+        assert_eq!(Rect::default().locate(&boxes, false), Some(r));
+        assert_eq!(old.locate(&boxes, true), Some(r));
+        assert_eq!(r.square(262, 299, false), Some(Square::D3));
+        assert_eq!(r.square(262, 299, true), Some(Square::E6));
+        assert_eq!(r.square(406, 299, false), None);
+        assert_eq!(r.square(149, 299, false), None);
+        assert_eq!(r.square(405, 378, false), Some(Square::H1));
+    }
+
+    #[test]
+    fn empty_marked_cells_are_not_pawns() {
+        let r = Rect { x: 0, y: 0, n: 608 };
+        let mut im = Image {
+            w: 608,
+            h: 608,
+            pixels: vec![0; 608 * 608],
+        };
+        draw(&mut im, r, false);
+        for i in [0, 1, 7, 11, 45, 46, 63] {
+            let cx = i % 8 * 76 + 38;
+            let cy = i / 8 * 76 + 38;
+            for dy in -11i32..=11 {
+                for dx in -11i32..=11 {
+                    if dx * dx + dy * dy <= 110 {
+                        im.pixels[((cy + dy) * 608 + cx + dx) as usize] = 0x839765;
+                    }
+                }
+            }
+        }
+        assert_eq!(im.read(r), Some([b'.'; 64]));
+    }
+
     #[test]
     fn full_desktop_with_five_boards() {
         let mut im = Image {

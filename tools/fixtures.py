@@ -31,3 +31,59 @@ for theme in themes:
             cv2.putText(a,'abcdefgh'[j],(24+round((j+.88)*size/8)-1,12+size-2),cv2.FONT_HERSHEY_SIMPLEX,size/1500,(255,255,255,255),1,cv2.LINE_AA)
         a=cv2.GaussianBlur(a,(3,3),.55)
         (out/f'blur-{theme}-{size}').write_bytes(cells.encode()+a.tobytes())
+
+# Recreate a selected white queen on d3. Two destinations use capture
+# rings, fifteen have a translucent dot and the last move is highlighted.
+position = 'r.b.k..rpp...ppp...bpn.....qN......P.....PpQ....P....PPPR.B.KB.R'
+destinations = 'h7 g6 a6 f5 b5 e4 c4 h3 g3 f3 e3 c3 e2 d2 c2 d1 b1'.split()
+assert len(position)==64
+for theme in ('cburnett', 'merida', 'maestro', 'chessnut'):
+    sprites={p:sprite(folder,theme,p) for p in labels}
+    for size in (160,192,241,320,447,528,608,633):
+        flip=size%2==1
+        cells=position[::-1] if flip else position
+        for brown in [True,False]:
+            a=np.full((size+70,size+300,4),33,np.uint8)
+            for i,p in enumerate(cells):
+                x=i%8;y=i//8
+                sq=63-i if flip else i
+                name='abcdefgh'[sq%8]+str(8-sq//8)
+                x0,x1=round(x*size/8)+3,round((x+1)*size/8)+3
+                y0,y1=round(y*size/8)+4,round((y+1)*size/8)+4
+                bg=([[240,217,181],[181,136,99]] if brown else [[237,237,209],[115,150,82]])[(x+y)%2]
+                if name in ('f8','d6'):bg=[173,167,59]
+                if name=='d3':bg=[131,150,100]
+                img=a[y0:y1,x0:x1,:3]
+                img[:]=bg[::-1]
+                if name in destinations:
+                    yy,xx=np.indices(img.shape[:2])
+                    d=((xx+.5)/img.shape[1]-.5)**2+((yy+.5)/img.shape[0]-.5)**2
+                    img[d>.48**2 if p!='.' else d<.137**2]=[101,151,131] if (x+y)%2==0 else [53,104,101]
+                if p!='.':
+                    rgba=cv2.resize(sprites[p],(x1-x0,y1-y0),interpolation=cv2.INTER_AREA).astype(float)
+                    alpha=rgba[:,:,3:]/255
+                    img[:]=rgba[:,:,:3]*alpha+img*(1-alpha)
+            (out/f'selected-{brown}-{theme}-{size}').write_bytes(cells.encode()+a.tobytes())
+
+# A 256px Lichess board inside an 806x400 browser, with the last castling
+# move marked. Keep the extra UI outside the board in the detector input.
+for theme in ('cburnett','merida','chessnut'):
+    cells='r.b..rk.pp...ppp...bpn.....qN......P.B...PpQ....P....PPPR...KB.R'
+    assert len(cells)==64
+    a=np.full((400,806,4),29,np.uint8)
+    a[:82]=65
+    a[122:379,415:656]=43
+    a[199:204,415:656]=[44,140,105,255]
+    for i,p in enumerate(cells):
+        row,col=divmod(i,8)
+        x,y=150+col*32,123+row*32
+        img=a[y:y+32,x:x+32,:3]
+        img[:]=([[240,217,181],[181,136,99]][(row+col)%2])[::-1]
+        if i in (4,6):img[:]=[110,208,203]
+        if p!='.':
+            rgba=cv2.resize(sprite(folder,theme,p),(32,32),interpolation=cv2.INTER_AREA).astype(float)
+            alpha=rgba[:,:,3:]/255
+            img[:]=rgba[:,:,:3]*alpha+img*(1-alpha)
+        if col==7:cv2.putText(a,str(8-row),(x+26,y+7),cv2.FONT_HERSHEY_SIMPLEX,.24,(255,255,255,255),1,cv2.LINE_AA)
+        if row==7:cv2.putText(a,'abcdefgh'[col],(x+2,y+30),cv2.FONT_HERSHEY_SIMPLEX,.24,(255,255,255,255),1,cv2.LINE_AA)
+    (out/f'browser-{theme}-256').write_bytes(cells.encode()+a.tobytes())

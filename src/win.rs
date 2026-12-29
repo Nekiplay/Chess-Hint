@@ -240,19 +240,9 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                         .iter()
                         .find(|r| mx >= r.x && my >= r.y && mx < r.x + r.n && my < r.y + r.n)
                         .copied()
-                } else if s.area.n > 0 {
-                    boxes.iter().find(|r| r.near(s.area)).copied().or_else(|| {
-                        if boxes.len() == 1
-                            && last_visible.elapsed() > Duration::from_secs(2)
-                            && boxes[0].n * 2 >= s.area.n
-                        {
-                            boxes.first().copied()
-                        } else {
-                            None
-                        }
-                    })
                 } else {
-                    boxes.first().copied()
+                    s.area
+                        .locate(&boxes, last_seen.elapsed() > Duration::from_secs(1))
                 };
                 if let Some(area) = chosen {
                     if requested.is_some() || area != s.area {
@@ -386,7 +376,7 @@ unsafe fn text(dc: HDC, x: i32, y: i32, s: &str, color: u32, size: i32) {
     SelectObject(dc, old);
     DeleteObject(font);
 }
-unsafe fn paint(dc: HDC, s: &Scene, w: i32, h: i32, ox: i32, oy: i32) {
+unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i32, oy: i32) {
     let bg = CreateSolidBrush(KEY);
     FillRect(
         dc,
@@ -435,6 +425,25 @@ unsafe fn paint(dc: HDC, s: &Scene, w: i32, h: i32, ox: i32, oy: i32) {
                     size,
                 );
             }
+        }
+        if let Some(from) = hover {
+            let (moves, captures) = p.targets(from);
+            let old_brush = SelectObject(dc, GetStockObject(HOLLOW_BRUSH));
+            for to in moves {
+                let (cx, cy) = center(to);
+                let capture = captures.has(to);
+                let rad = if capture { r.n / 20 } else { (r.n / 65).max(3) };
+                let color = if capture { 0x36baff } else { 0xe8ec42 };
+                let stroke = (r.n / 220).max(1);
+                for (width, ink) in [(stroke + 2, 0x29221e), (stroke, color)] {
+                    let pen = CreatePen(PS_SOLID, width, ink);
+                    let old = SelectObject(dc, pen);
+                    Ellipse(dc, cx - rad, cy - rad, cx + rad + 1, cy + rad + 1);
+                    SelectObject(dc, old);
+                    DeleteObject(pen);
+                }
+            }
+            SelectObject(dc, old_brush);
         }
         for hint in &s.hints {
             let a = center(hint.mv.from);
@@ -554,7 +563,7 @@ unsafe fn paint(dc: HDC, s: &Scene, w: i32, h: i32, ox: i32, oy: i32) {
         let brush = CreateSolidBrush(0x241d19);
         FillRect(dc, &bounds, brush);
         DeleteObject(brush);
-        text(dc, left + 18, top + 14, "ChessHint   /   4.0", 0x91f78c, 23);
+        text(dc, left + 18, top + 14, "ChessHint   /   4.1", 0x91f78c, 23);
         let state = if s.status.is_empty() {
             format!("{} × {} px", r.n, r.n)
         } else {
@@ -698,6 +707,7 @@ pub fn run() {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, mem as isize);
         let mut msg: MSG = zeroed();
         let mut first = true;
+        let mut hovered = None;
         'main: loop {
             while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
                 if msg.message == WM_QUIT {
@@ -723,9 +733,22 @@ pub fn run() {
                     DispatchMessageW(&msg);
                 }
             }
+            let mut cursor: POINT = zeroed();
+            let cursor_ok = GetCursorPos(&mut cursor) != 0;
             let next = {
                 let mut d = shared.lock().unwrap();
-                if d.dirty {
+                // Only redraw on a square transition, independent of engine jobs.
+                let current = d.scene.pos.as_ref().and_then(|p| {
+                    if !cursor_ok || d.scene.stale {
+                        return None;
+                    }
+                    d.scene
+                        .area
+                        .square(cursor.x, cursor.y, p.flip)
+                        .filter(|&sq| p.boards[0].occupied().has(sq))
+                });
+                if d.dirty || current != hovered {
+                    hovered = current;
                     d.dirty = false;
                     Some(d.scene.clone())
                 } else {
@@ -737,7 +760,7 @@ pub fn run() {
                     report("Windows capture exclusion unavailable");
                     break;
                 }
-                paint(mem, &scene, w, h, ox, oy);
+                paint(mem, &scene, hovered, w, h, ox, oy);
 
                 if first {
                     ShowWindow(hwnd, SW_SHOWNOACTIVATE);
