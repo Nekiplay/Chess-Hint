@@ -1,10 +1,9 @@
 # ChessHint Study development instructions
 
-Scope: `src/study/`. Keep this module independent from the screen-overlay application and its Rust modules. It is for local training and reviewing saved games only.
+Scope: `src/study/`. Rust and egui only; keep the local mode inside the existing ChessHint executable. Do not introduce a Python runtime or separate application.
 
-- Never add screen capture, cursor hooks, global shortcuts, automated input to other applications, or anti-cheat bypass or detection logic.
-- Use python-chess for legality, move parsing/PGN and chess state. Preserve castling, en passant and promotion state; never infer a committed move from drag coordinates until release.
-- Keep Stockfish UCI work off the UI thread, ignore stale results for a different position or game, and label heuristic tactics and accuracy as estimates.
-- Maintain Russian and English texts, accessible local shortcuts and keyboard conflict checks. Keep move history separate from engine previews.
-- Store local PGNs and settings in the application data directory. Do not send game data or screenshots externally.
-- Before changing behavior: run `python -m pytest src/study/test_study.py -q` (with `QT_QPA_PLATFORM=offscreen` in headless environments), and test relevant GUI interactions. Do not claim real engine integration was tested unless it was run against an actual UCI engine.
+- The study is independent of the screen-overlay modules. Local training and saved-game review only; never add external screen capture, cursor hooks, global shortcuts, automated input to other applications, or anti-cheat bypass or detection logic.
+- Use shakmaty and pgn-reader for legal moves, PGN, castling, promotion and en passant. Do not mutate position/history while dragging or previewing.
+- Keep Stockfish UCI work off the UI thread, validate engine moves, ignore stale results and label geometric tactics and accuracy as estimates. Draw overlays inside the local board only.
+- Maintain Russian/English strings and window-local shortcut conflict checks. Save settings and PGN in the local app data directory.
+- Run `cargo fmt --check` for changed Rust files, `cargo test --locked`, and the ignored real UCI test using `STOCKFISH` when available. State what was actually tested; headless UI tests are not Windows interactive tests.
