@@ -31,6 +31,7 @@ struct Scene {
     stale: bool,
     training: bool,
     status: String,
+    help: bool,
 }
 #[derive(Default)]
 struct Display {
@@ -48,7 +49,7 @@ enum Action {
     Flip,
     Training,
     Pause,
-    PauseForStudy,
+    Help,
 }
 struct Job {
     key: u64,
@@ -230,11 +231,8 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                     s.training = !s.training;
                     refresh = true;
                 }
-                Action::Pause | Action::PauseForStudy => {
-                    paused = match cmd {
-                        Action::PauseForStudy => true,
-                        _ => !paused,
-                    };
+                Action::Pause => {
+                    paused = !paused;
                     scan = now;
                     s.status = if paused {
                         "Пауза".into()
@@ -248,6 +246,7 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                     previous = None;
                     key += 1;
                 }
+                Action::Help => s.help = !s.help,
             }
             publish(&shared, &s);
         }
@@ -730,7 +729,61 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
     if s.pos.is_some() || s.status.starts_with("Ошибка") {
         text(dc, panel.0, panel.1, &label, 0xffffff, size);
     }
-
+    if s.help {
+        let mode = if s.training {
+            "Тренировка"
+        } else {
+            "Лучший ход"
+        };
+        let left = 20 - ox;
+        let top = 28 - oy;
+        let bounds = RECT {
+            left,
+            top,
+            right: left + 390,
+            bottom: top + 300,
+        };
+        let brush = CreateSolidBrush(0x241d19);
+        FillRect(dc, &bounds, brush);
+        DeleteObject(brush);
+        text(dc, left + 18, top + 14, "ChessHint   /   4.5", 0x91f78c, 23);
+        let state = if s.status.is_empty() {
+            format!("{} × {} px", r.n, r.n)
+        } else {
+            s.status.clone()
+        };
+        text(
+            dc,
+            left + 18,
+            top + 47,
+            &format!("{mode}   •   {state}"),
+            0xf1d1b3,
+            15,
+        );
+        for (i, (shortcut, desc)) in [
+            ("Ctrl+X", "Выбрать доску под мышью"),
+            ("Ctrl+Alt+F", "Изменить ориентацию"),
+            ("Ctrl+Alt+V", "Сменить режим"),
+            ("Ctrl+Alt+P", "Пауза / продолжить"),
+            (
+                "Ctrl+Alt+S",
+                if private_mode() {
+                    "Anti ScreenShare ВКЛ"
+                } else {
+                    "Anti ScreenShare ВЫКЛ"
+                },
+            ),
+            ("Insert", "Закрыть панель"),
+            ("Ctrl+Alt+Q", "Выйти из программы"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let row = top + 81 + i as i32 * 29;
+            text(dc, left + 18, row, shortcut, 0x91f78c, 17);
+            text(dc, left + 134, row, desc, 0xffffff, 17);
+        }
+    }
 }
 // WM_PAINT and the key handler run on the same thread. Do not treat
 // a missing/failed affinity lookup as an intentional switch to public mode.
@@ -798,21 +851,6 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> is
         _ => DefWindowProcW(hwnd, msg, wp, lp),
     }
 }
-fn close_control_window(child: &std::process::Child) {
-    // Close only our visible child window. Do not terminate an unrelated app.
-    unsafe {
-        let title = wide("ChessHint Control Center");
-        let window = FindWindowW(null(), title.as_ptr());
-        if !window.is_null() {
-            let mut pid = 0;
-            GetWindowThreadProcessId(window, &mut pid);
-            if pid == child.id() {
-                PostMessageW(window, WM_CLOSE, 0, 0);
-            }
-        }
-    }
-}
-
 pub fn run() {
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -886,32 +924,12 @@ pub fn run() {
         let mut msg: MSG = zeroed();
         let mut first = true;
         let mut hovered = None;
-        let mut control_window: Option<std::process::Child> = None;
         'main: loop {
-            let closed = control_window.as_mut().is_some_and(|child| {
-                child.try_wait().ok().flatten().is_some()
-            });
-            if closed {
-                control_window = None;
-                shared.lock().unwrap().dirty = true;
-                first = true;
-            }
             while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
                 if msg.message == WM_QUIT {
                     break 'main;
                 }
                 if msg.message == WM_HOTKEY {
-                    if let Some(child) = control_window.as_ref() {
-                        match msg.wParam {
-                            5 => {
-                                close_control_window(child);
-                                break 'main;
-                            }
-                            6 => close_control_window(child),
-                            _ => {}
-                        }
-                        continue;
-                    }
                     let action = match msg.wParam {
                         1 => {
                             let mut pt = POINT { x: 0, y: 0 };
@@ -922,23 +940,7 @@ pub fn run() {
                         3 => Action::Training,
                         4 => Action::Pause,
                         5 => break 'main,
-                        6 => {
-                            let training = shared.lock().unwrap().scene.training;
-                            match std::env::current_exe().and_then(|exe| {
-                                std::process::Command::new(exe)
-                                    .arg("--study-menu")
-                                    .arg(if training { "training" } else { "analysis" })
-                                    .spawn()
-                            }) {
-                                Ok(child) => {
-                                    let _ = tx.send(Action::PauseForStudy);
-                                    ShowWindow(hwnd, SW_HIDE);
-                                    control_window = Some(child);
-                                }
-                                Err(e) => report(&format!("Не удалось открыть меню: {e}")),
-                            }
-                            continue;
-                        }
+                        6 => Action::Help,
                         7 => {
                             let private = !private_mode();
                             if !switch_capture(hwnd, private) {
@@ -962,10 +964,6 @@ pub fn run() {
                     TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                 }
-            }
-            if control_window.is_some() {
-                MsgWaitForMultipleObjects(0, null(), 0, 40, QS_ALLINPUT);
-                continue;
             }
             let mut cursor: POINT = zeroed();
             let cursor_ok = GetCursorPos(&mut cursor) != 0;
