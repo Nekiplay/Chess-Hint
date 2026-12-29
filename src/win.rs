@@ -1,0 +1,719 @@
+use crate::{
+    engine::{Engine, Hint},
+    position::Position,
+    vision::{Image, Rect},
+};
+use cozy_chess::{Board, Color, Square};
+use std::{
+    mem::{size_of, zeroed},
+    path::PathBuf,
+    ptr::{null, null_mut},
+    sync::{
+        mpsc::{channel, Receiver, Sender},
+        Arc, Mutex,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+use windows_sys::Win32::{
+    Foundation::*,
+    Graphics::Gdi::*,
+    System::LibraryLoader::GetModuleHandleW,
+    UI::{HiDpi::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
+};
+
+#[derive(Clone, Default)]
+struct Scene {
+    area: Rect,
+    pos: Option<Position>,
+    hints: Vec<Hint>,
+    stale: bool,
+    training: bool,
+    status: String,
+    help: bool,
+}
+#[derive(Default)]
+struct Display {
+    scene: Scene,
+    dirty: bool,
+}
+type Shared = Arc<Mutex<Display>>;
+fn publish(screen: &Shared, s: &Scene) {
+    let mut d = screen.lock().unwrap();
+    d.scene = s.clone();
+    d.dirty = true;
+}
+enum Action {
+    Pick(i32, i32),
+    Flip,
+    Training,
+    Pause,
+    Help,
+}
+struct Job {
+    key: u64,
+    boards: Vec<Board>,
+    training: bool,
+}
+fn engine_path() -> Option<PathBuf> {
+    use std::fs;
+    let data: &[u8] = include_bytes!("../vendor/stockfish.exe");
+    let root = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("ChessHint");
+    fs::create_dir_all(&root).ok()?;
+    let path = root.join("stockfish-17.1.exe");
+    if fs::read(&path).ok().as_deref() != Some(data) {
+        let temp = root.join(format!("sf-{}.tmp", std::process::id()));
+        fs::write(&temp, data).ok()?;
+        fs::rename(&temp, &path).ok()?;
+    }
+    Some(path)
+}
+fn worker(rx: Receiver<Job>, tx: Sender<(u64, Result<Vec<Hint>, String>)>) {
+    let mut engine = None;
+    while let Ok(mut job) = rx.recv() {
+        for newer in rx.try_iter() {
+            job = newer
+        }
+        if engine.is_none() {
+            engine = engine_path().and_then(|path| Engine::start(&path).ok());
+        }
+        let Some(e) = engine.as_mut() else {
+            let _ = tx.send((
+                job.key,
+                Err("Не удалось запустить встроенный Stockfish".into()),
+            ));
+            continue;
+        };
+        let mut hints = Vec::new();
+        for b in &job.boards {
+            match e.suggest(b, job.training) {
+                Ok(Some(h)) => hints.push(h),
+                Ok(None) => {}
+                Err(_) => {
+                    engine = None;
+                    let _ = tx.send((job.key, Err("Ошибка Stockfish".into())));
+                    break;
+                }
+            }
+            if tx.send((job.key, Ok(hints.clone()))).is_err() {
+                return;
+            }
+        }
+    }
+}
+
+// Capture top-down BGRA with one copy and no image codec. Only the board is
+// copied on the fast path. Handles never escape the capture thread.
+fn grab(x: i32, y: i32, w: i32, h: i32) -> Option<Image> {
+    unsafe {
+        if w <= 0 || h <= 0 {
+            return None;
+        }
+        let screen = GetDC(null_mut());
+        if screen.is_null() {
+            return None;
+        }
+        let dc = CreateCompatibleDC(screen);
+        let mut info: BITMAPINFO = zeroed();
+        info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+        info.bmiHeader.biWidth = w;
+        info.bmiHeader.biHeight = -h;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        let mut bits = null_mut();
+        let bmp = CreateDIBSection(screen, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+        let mut image = None;
+        if !dc.is_null() && !bmp.is_null() && !bits.is_null() {
+            let old = SelectObject(dc, bmp);
+            if BitBlt(dc, 0, 0, w, h, screen, x, y, SRCCOPY) != 0 {
+                GdiFlush();
+                image = Some(Image {
+                    w,
+                    h,
+                    pixels: std::slice::from_raw_parts(bits.cast::<u32>(), w as usize * h as usize)
+                        .to_vec(),
+                });
+            }
+            SelectObject(dc, old);
+        }
+        DeleteObject(bmp);
+        DeleteDC(dc);
+        ReleaseDC(null_mut(), screen);
+        image
+    }
+}
+fn desktop() -> (i32, i32, i32, i32) {
+    unsafe {
+        (
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+            GetSystemMetrics(SM_CXVIRTUALSCREEN),
+            GetSystemMetrics(SM_CYVIRTUALSCREEN),
+        )
+    }
+}
+fn track(shared: Shared, commands: Receiver<Action>) {
+    let (work, rx) = channel();
+    let (results, answers) = channel();
+    thread::spawn(move || worker(rx, results));
+    let mut s = Scene {
+        training: true,
+        status: "Поиск доски…".into(),
+        ..Default::default()
+    };
+    publish(&shared, &s);
+    let mut scan = Instant::now();
+    let mut pick = None;
+    let mut paused = false;
+    let mut previous = None;
+    let mut key = 0;
+    let mut force = None;
+    let mut last_seen = Instant::now();
+    let mut last_visible = Instant::now();
+    let mut refresh = false;
+    loop {
+        let now = Instant::now();
+        for cmd in commands.try_iter() {
+            match cmd {
+                Action::Pick(x, y) => {
+                    pick = Some((x, y));
+                    scan = now;
+                    paused = false;
+                }
+                Action::Flip => {
+                    if let Some(p) = s.pos.as_ref() {
+                        force = Some(!p.flip);
+                        previous = None;
+                        refresh = true;
+                    }
+                }
+                Action::Training => {
+                    s.training = !s.training;
+                    refresh = true;
+                }
+                Action::Pause => {
+                    paused = !paused;
+                    scan = now;
+                    s.status = if paused {
+                        "Пауза".into()
+                    } else {
+                        "Поиск доски…".into()
+                    };
+                    s.pos = None;
+                    s.hints.clear();
+                    previous = None;
+                    key += 1;
+                }
+                Action::Help => s.help = !s.help,
+            }
+            publish(&shared, &s);
+        }
+        if paused {
+            thread::sleep(Duration::from_millis(80));
+            continue;
+        }
+        for (id, result) in answers.try_iter() {
+            if id == key {
+                match result {
+                    Ok(h) => {
+                        s.hints = h;
+                        s.status.clear()
+                    }
+                    Err(msg) => s.status = msg,
+                }
+                publish(&shared, &s)
+            }
+        }
+        if now >= scan {
+            scan = now + Duration::from_secs(1);
+            let (x, y, w, h) = desktop();
+            if let Some(full) = grab(x, y, w, h) {
+                let mut boxes = full.detect();
+                boxes.retain(|r| full.score(*r) >= 47);
+                for r in &mut boxes {
+                    r.x += x;
+                    r.y += y
+                }
+                let requested = pick.take();
+                let chosen = if let Some((mx, my)) = requested {
+                    boxes
+                        .iter()
+                        .find(|r| mx >= r.x && my >= r.y && mx < r.x + r.n && my < r.y + r.n)
+                        .copied()
+                } else if s.area.n > 0 {
+                    boxes.iter().find(|r| r.near(s.area)).copied().or_else(|| {
+                        if boxes.len() == 1
+                            && last_visible.elapsed() > Duration::from_secs(2)
+                            && boxes[0].n * 2 >= s.area.n
+                        {
+                            boxes.first().copied()
+                        } else {
+                            None
+                        }
+                    })
+                } else {
+                    boxes.first().copied()
+                };
+                if let Some(area) = chosen {
+                    if requested.is_some() || area != s.area {
+                        if requested.is_some() || !area.near(s.area) {
+                            s.pos = None;
+                            s.hints.clear();
+                            key += 1;
+                            force = None;
+                        }
+                        s.area = area;
+                        previous = None;
+                        last_seen = now;
+                        s.stale = true;
+                        s.status = "Чтение позиции…".into();
+                        publish(&shared, &s);
+                    }
+                } else if requested.is_some() {
+                    s.status = "Наведите мышь на доску и нажмите Ctrl+X".into();
+                    publish(&shared, &s)
+                }
+            }
+        }
+        let r = s.area;
+        if r.n > 0 {
+            if let Some(frame) = grab(r.x, r.y, r.n, r.n) {
+                let region = Rect { x: 0, y: 0, n: r.n };
+                if frame.score(region) >= 8 {
+                    last_visible = now
+                }
+                if let Some(raw) = frame.read(region) {
+                    if previous == Some(raw) {
+                        let same = s.pos.as_ref().is_some_and(|p| {
+                            if p.flip {
+                                p.a.iter().rev().eq(raw.iter())
+                            } else {
+                                p.a == raw
+                            }
+                        });
+                        if same && !refresh {
+                            last_seen = now;
+                            if s.stale {
+                                s.stale = false;
+                                s.status.clear();
+                                publish(&shared, &s)
+                            }
+                        } else if let Some(p) = Position::read(raw, s.pos.as_ref(), force) {
+                            last_seen = now;
+                            key += 1;
+                            s.stale = false;
+                            s.status = if p
+                                .boards
+                                .iter()
+                                .all(|b| b.status() != cozy_chess::GameStatus::Ongoing)
+                            {
+                                "Партия завершена"
+                            } else {
+                                "Анализ…"
+                            }
+                            .into();
+                            if !same {
+                                force = None;
+                            }
+                            let _ = work.send(Job {
+                                key,
+                                boards: p.boards.clone(),
+                                training: s.training,
+                            });
+                            s.pos = Some(p);
+                            s.hints.clear();
+                            refresh = false;
+                            publish(&shared, &s);
+                        }
+                    }
+                    previous = Some(raw);
+                } else {
+                    previous = None
+                }
+            }
+            if last_seen.elapsed() > Duration::from_millis(220) && !s.stale {
+                s.stale = true;
+                publish(&shared, &s)
+            }
+            if last_visible.elapsed() > Duration::from_secs(2) && s.pos.is_some() {
+                s.pos = None;
+                s.hints.clear();
+                key += 1;
+                s.status = "Поиск доски…".into();
+                publish(&shared, &s);
+            }
+        }
+        thread::sleep(
+            Duration::from_millis(if r.n > 0 { 30 } else { 70 }).saturating_sub(now.elapsed()),
+        );
+    }
+}
+const KEY: u32 = 0x010203;
+const TRAY: u32 = WM_APP + 10;
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+unsafe fn line(dc: HDC, a: (i32, i32), b: (i32, i32), color: u32, width: i32) {
+    let pen = CreatePen(PS_SOLID, width, color);
+    let old = SelectObject(dc, pen);
+    MoveToEx(dc, a.0, a.1, null_mut());
+    LineTo(dc, b.0, b.1);
+    SelectObject(dc, old);
+    DeleteObject(pen);
+}
+unsafe fn text(dc: HDC, x: i32, y: i32, s: &str, color: u32, size: i32) {
+    let font = CreateFontW(
+        -size,
+        0,
+        0,
+        0,
+        700,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        3,
+        0,
+        wide("Segoe UI").as_ptr(),
+    );
+    let old = SelectObject(dc, font);
+    SetTextColor(dc, color);
+    SetBkColor(dc, 0x241d19);
+    let str = wide(s);
+    TextOutW(dc, x, y, str.as_ptr(), str.len() as i32 - 1);
+    SelectObject(dc, old);
+    DeleteObject(font);
+}
+unsafe fn paint(dc: HDC, s: &Scene, w: i32, h: i32, ox: i32, oy: i32) {
+    let bg = CreateSolidBrush(KEY);
+    FillRect(
+        dc,
+        &RECT {
+            left: 0,
+            top: 0,
+            right: w,
+            bottom: h,
+        },
+        bg,
+    );
+    DeleteObject(bg);
+    let r = s.area;
+    let x = r.x - ox;
+    let y = r.y - oy;
+    let size = (r.n / 31).clamp(12, 21);
+    let mut label = s.status.clone();
+    let mut panel = (12, 12);
+    if let Some(ref p) = s.pos {
+        let center = |sq: Square| {
+            let i = (sq as i32) ^ if p.flip { 7 } else { 56 };
+            (
+                x + (i % 8 * 2 + 1) * r.n / 16,
+                y + (i / 8 * 2 + 1) * r.n / 16,
+            )
+        };
+        let b = &p.boards[0];
+        for i in 0..8 {
+            let f = if p.flip { 7 - i } else { i };
+            let u = (i * 2 + 1) * r.n / 16;
+            for edge in [0, r.n - size - 3] {
+                text(
+                    dc,
+                    x + u - size / 4,
+                    y + edge,
+                    &((b'a' + f as u8) as char).to_string(),
+                    0xffffff,
+                    size,
+                );
+                text(
+                    dc,
+                    x + edge,
+                    y + u - size / 2,
+                    &(8 - f).to_string(),
+                    0xffffff,
+                    size,
+                );
+            }
+        }
+        for hint in &s.hints {
+            let a = center(hint.mv.from);
+            let z = center(hint.mv.to);
+            let color = if s.stale {
+                0x3abaff
+            } else if hint.side == Color::White {
+                0x77f438
+            } else {
+                0xffb042
+            };
+            let thickness = (r.n / 100).clamp(2, 10);
+            let dx = (z.0 - a.0) as f32;
+            let dy = (z.1 - a.1) as f32;
+            let scale = r.n as f32 * 0.038 / dx.hypot(dy);
+            for (c, t) in [(0x202020, thickness + 3), (color, thickness)] {
+                line(dc, a, z, c, t);
+                for sign in [-0.55, 0.55] {
+                    line(
+                        dc,
+                        z,
+                        (
+                            z.0 - ((dx + sign * dy) * scale) as i32,
+                            z.1 - ((dy - sign * dx) * scale) as i32,
+                        ),
+                        c,
+                        t,
+                    );
+                }
+            }
+            let suffix = if s.stale { "?" } else { "" };
+            text(
+                dc,
+                z.0 - size / 2,
+                z.1 + if dy >= 0. { 2 } else { -size - 4 },
+                &format!("{}{suffix}", &hint.mv.to_string()[2..]),
+                color,
+                size,
+            );
+        }
+        for sq in p.threats() {
+            let (cx, cy) = center(sq);
+            let d = (r.n / 75).max(4);
+            for sign in [-1, 1] {
+                line(
+                    dc,
+                    (cx - d, cy + sign * d),
+                    (cx + d, cy - sign * d),
+                    0x2121ff,
+                    (d / 2).max(2),
+                );
+            }
+        }
+        let status = if s.stale {
+            "Последний ход?"
+        } else if p.boards.len() == 2 {
+            "Обе стороны"
+        } else if b.side_to_move() == Color::White {
+            "Ход белых"
+        } else {
+            "Ход чёрных"
+        };
+        let count = format!(
+            "Белые {}  •  Чёрные {}  |  {status}",
+            b.colors(Color::White).len(),
+            b.colors(Color::Black).len()
+        );
+        if label.is_empty() {
+            label = count
+        }
+        let mut mon: MONITORINFO = zeroed();
+        mon.cbSize = size_of::<MONITORINFO>() as u32;
+        GetMonitorInfoW(
+            MonitorFromPoint(
+                POINT {
+                    x: r.x + r.n / 2,
+                    y: r.y + r.n / 2,
+                },
+                MONITOR_DEFAULTTONEAREST,
+            ),
+            &mut mon,
+        );
+        let below = y + r.n + 3;
+        let above = y - size - 8;
+        let yy = if below + size + 5 <= mon.rcMonitor.bottom - oy {
+            below
+        } else if above >= mon.rcMonitor.top - oy {
+            above
+        } else {
+            y + r.n / 2 - size / 2
+        };
+        panel = (x, yy);
+    }
+    if s.pos.is_some() || s.help || s.status.starts_with("Ошибка") {
+        text(dc, panel.0, panel.1, &label, 0xffffff, size);
+    }
+    if s.help {
+        let mode = if s.training {
+            "Тренировка"
+        } else {
+            "Лучший ход"
+        };
+        for (i, str) in [
+            mode,
+            "Ctrl+X  Доска под мышью",
+            "Ctrl+Alt+F  Развернуть",
+            "Ctrl+Alt+V  Режим",
+            "Ctrl+Alt+P  Пауза",
+            "Ctrl+Alt+Q  Выход",
+        ]
+        .iter()
+        .enumerate()
+        {
+            text(dc, 20 - ox, 45 - oy + i as i32 * 23, str, 0xffffff, 17);
+        }
+    }
+}
+fn protected(hwnd: HWND) -> bool {
+    unsafe {
+        let mut mode = 0;
+        GetWindowDisplayAffinity(hwnd, &mut mode) != 0 && mode == WDA_EXCLUDEFROMCAPTURE
+    }
+}
+fn report(msg: &str) {
+    if let Some(dir) = std::env::var_os("LOCALAPPDATA") {
+        let p = PathBuf::from(dir).join("ChessHint");
+        let _ = std::fs::create_dir_all(&p);
+        let _ = std::fs::write(p.join("status.txt"), msg);
+    }
+}
+unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> isize {
+    match msg {
+        WM_NCHITTEST => HTTRANSPARENT as isize,
+        WM_ERASEBKGND => 1,
+        WM_CLOSE => {
+            PostQuitMessage(0);
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}
+pub fn run() {
+    unsafe {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let inst = GetModuleHandleW(null());
+        let name = wide("ChessHintOverlay");
+        let mut wc: WNDCLASSW = zeroed();
+        wc.hInstance = inst;
+        wc.lpszClassName = name.as_ptr();
+        wc.lpfnWndProc = Some(proc);
+        if RegisterClassW(&wc) == 0 {
+            return;
+        }
+        let (ox, oy, w, h) = desktop();
+        let hwnd = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+            name.as_ptr(),
+            name.as_ptr(),
+            WS_POPUP,
+            ox,
+            oy,
+            w,
+            h,
+            null_mut(),
+            null_mut(),
+            inst,
+            null(),
+        );
+        if hwnd.is_null()
+            || SetLayeredWindowAttributes(hwnd, KEY, 255, LWA_COLORKEY) == 0
+            || SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) == 0
+            || !protected(hwnd)
+        {
+            report("Windows не подтвердила исключение из записи. Показ отключён.");
+            return;
+        }
+        let mut tray: NOTIFYICONDATAW = zeroed();
+        tray.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
+        tray.hWnd = hwnd;
+        tray.uID = 1;
+        tray.uFlags = NIF_ICON | NIF_MESSAGE;
+        tray.uCallbackMessage = TRAY;
+        tray.hIcon = LoadIconW(null_mut(), IDI_INFORMATION);
+        Shell_NotifyIconW(NIM_ADD, &tray);
+        let mut warning = String::new();
+        for (i, key) in b"XFVPQ".iter().enumerate() {
+            let mods = MOD_NOREPEAT | MOD_CONTROL | if i == 0 { 0 } else { MOD_ALT };
+            if RegisterHotKey(hwnd, i as i32 + 1, mods, *key as u32) == 0 {
+                warning.push_str(&format!("Hotkey unavailable: {}\n", *key as char));
+            }
+        }
+        report(&format!(
+            "Windows accepted WDA_EXCLUDEFROMCAPTURE. Check the recording backend.\n{warning}"
+        ));
+        let shared = Shared::default();
+        let worker_screen = shared.clone();
+        let (tx, rx) = channel();
+        thread::spawn(move || track(worker_screen, rx));
+        let dc = GetDC(hwnd);
+        let mem = CreateCompatibleDC(dc);
+        let bitmap = CreateCompatibleBitmap(dc, w, h);
+        let old = SelectObject(mem, bitmap);
+        let mut msg: MSG = zeroed();
+        let mut first = true;
+        'main: loop {
+            while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                if msg.message == WM_QUIT {
+                    break 'main;
+                }
+                if msg.message == WM_HOTKEY {
+                    let action = match msg.wParam {
+                        1 => {
+                            let mut pt = POINT { x: 0, y: 0 };
+                            GetCursorPos(&mut pt);
+                            Action::Pick(pt.x, pt.y)
+                        }
+                        2 => Action::Flip,
+                        3 => Action::Training,
+                        4 => Action::Pause,
+                        5 => break 'main,
+                        _ => continue,
+                    };
+                    let _ = tx.send(action);
+                } else if msg.message == TRAY {
+                    match msg.lParam as u32 {
+                        WM_LBUTTONUP => {
+                            let _ = tx.send(Action::Help);
+                        }
+                        WM_RBUTTONUP => break 'main,
+                        _ => {}
+                    }
+                } else {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            let next = {
+                let mut d = shared.lock().unwrap();
+                if d.dirty {
+                    d.dirty = false;
+                    Some(d.scene.clone())
+                } else {
+                    None
+                }
+            };
+            if let Some(scene) = next {
+                if !protected(hwnd) {
+                    report("Windows capture exclusion unavailable");
+                    break;
+                }
+                paint(mem, &scene, w, h, ox, oy);
+                BitBlt(dc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
+                if first {
+                    ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                    first = false;
+                }
+            }
+            MsgWaitForMultipleObjects(0, null(), 0, 12, QS_ALLINPUT);
+        }
+        ShowWindow(hwnd, SW_HIDE);
+        Shell_NotifyIconW(NIM_DELETE, &tray);
+        SelectObject(mem, old);
+        DeleteObject(bitmap);
+        DeleteDC(mem);
+        ReleaseDC(hwnd, dc);
+        DestroyWindow(hwnd);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn bundled_stockfish() {
+        let path = super::engine_path().expect("unpack Stockfish");
+        let mut engine = super::Engine::start(&path).expect("UCI handshake");
+        for training in [false, true] {
+            let b = super::Board::default();
+            let hint = engine.suggest(&b, training).unwrap().unwrap();
+            assert!(b.is_legal(hint.mv));
+        }
+    }
+}
