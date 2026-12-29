@@ -4,7 +4,6 @@ import argparse
 from pathlib import Path
 import numpy as np
 import cv2, chess, moderngl as gl
-from sklearn.neural_network import MLPClassifier
 from geometry import piece
 
 # top/bottom width ratio, height/width, vertical parallax, RGB materials
@@ -243,6 +242,8 @@ def main():
                 )
         print(name, flush=True)
     X, Y = map(np.concatenate, zip(*train))
+    from sklearn.neural_network import MLPClassifier
+
     net = MLPClassifier(
         (48,),
         max_iter=65,

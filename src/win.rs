@@ -945,7 +945,7 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
             dc,
             left + 18,
             top + 14,
-            "ChessHint   /   4.6.4",
+            "ChessHint   /   4.6.5",
             0x91f78c,
             23,
         );

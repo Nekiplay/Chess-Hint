@@ -252,10 +252,21 @@ impl Style {
                 return Some(position);
             }
         }
+        resolve(self.color_bases(im), old, seed)
+    }
+
+    fn color_bases(self, im: &Image) -> [i8; 64] {
+        let n = im.w;
+        // Sample below the bright highlights on the marble knights.
+        let rows = if self == Marble {
+            [0.52, 0.60, 0.67, 0.74]
+        } else {
+            [0.43, 0.54, 0.65, 0.73]
+        };
         let mut observed = [0i8; 64];
         for (i, s) in observed.iter_mut().enumerate() {
             let mut count = 0i32;
-            for v in [0.43, 0.54, 0.65, 0.73] {
+            for v in rows {
                 for u in [0.31, 0.4, 0.5, 0.6, 0.69] {
                     let (x, y) =
                         self.point(n, ((i % 8) as f32 + u) / 8., ((i / 8) as f32 + v) / 8.);
@@ -266,7 +277,7 @@ impl Style {
                 *s = count.signum() as i8
             }
         }
-        resolve(observed, old, seed)
+        observed
     }
 }
 // Recover short openings containing a capture. A missing target square
@@ -826,6 +837,25 @@ fn slate_bases(im: &Image) -> [i8; 64] {
                 } else if r > 115 && r.saturating_sub(b) > 25 && g > b {
                     votes += 1
                 }
+            }
+        }
+        // Tall foreground pieces project outwards. Check the inward
+        // edge of a partially covered base before counting the head.
+        if votes.abs() < 15 && matches!(i % 8, 0 | 1 | 6 | 7) {
+            let mut inner = 0i32;
+            for u in [0.29, 0.34, 0.39] {
+                let u = if i % 8 < 4 { 1. - u } else { u };
+                for v in [0.32, 0.4, 0.48, 0.56] {
+                    let (x, y) =
+                        Slate.point(im.w, ((i % 8) as f32 + u) / 8., ((i / 8) as f32 + v) / 8.);
+                    inner += Slate.piece(im.at(x, y)) as i32;
+                }
+            }
+            if inner.abs() >= 9 {
+                return inner.signum() as i8;
+            }
+            if inner == 0 {
+                return 0;
             }
         }
         if votes.abs() >= 9 {
@@ -1477,3 +1507,7 @@ fn slate_overlapping_heads() {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "screenshot_tests.rs"]
+mod screenshot_tests;

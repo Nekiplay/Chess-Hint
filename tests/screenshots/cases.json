@@ -1,0 +1,7 @@
+{
+  "start": {"style":"Slate","rect":[102,55,699],"fen":"rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"},
+  "move": {"style":"Slate","rect":[102,55,699],"fen":"r1bqkbnr/pppppppp/2n5/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 1 2","last":"b8c6","before":"rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"},
+  "com": {"style":"Marble","rect":[43,54,439],"fen":"rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"},
+  "midgame": {"render":[961,746],"style":"Slate","rect":[101,70,781],"fen":"r2qkb1r/p1p2p1p/2p4n/5p1Q/4pp2/2N5/PPP2PPP/R3KB1R w - - 0 1","last":"g8h6","before":"r2qkbnr/p1p2p1p/2p5/5p1Q/4pp2/2N5/PPP2PPP/R3KB1R b - - 0 1","needs_history":true},
+  "opening": {"render":[1015,824],"style":"Slate","rect":[88,80,843],"fen":"r1bqkb1r/ppp1pppp/2n2n2/3p4/2P3P1/4P3/PP1P1P1P/RNBQKBNR w KQkq - 0 4","last":"g8f6","before":"r1bqkbnr/ppp1pppp/2n5/3p4/2P3P1/4P3/PP1P1P1P/RNBQKBNR b KQkq - 0 3"}
+}
