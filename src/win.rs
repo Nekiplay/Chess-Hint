@@ -736,6 +736,8 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
                     0x3abaff
                 } else if reply {
                     0xe8ec42
+                } else if rank > 1 {
+                    0xf2d43a
                 } else if hint.side == Color::White {
                     0x77f438
                 } else {

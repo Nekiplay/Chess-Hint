@@ -77,7 +77,7 @@ cargo test --locked --release
 cargo build --locked --release
 ```
 
-Сценарий загружает официальный архив Stockfish с фиксированным SHA-256. В Actions тест запускает именно встроенный движок. Итоговый файл находится в `target/release/chess-hint.exe`. Для проверки распознавания на синтетических кадрах нужны Python, numpy, opencv-python-headless, scikit-learn, cairosvg и библиотека Cairo. Для обычной сборки уже есть веса в src/pieces.bin.
+Сценарий загружает официальный архив Stockfish с фиксированным SHA-256. В Actions тест запускает именно встроенный движок. Workflow Tests (`.github/workflows/tests.yml`) запускает `cargo fmt --check` и `cargo test --release --locked` на Windows после установки Stockfish; workflow Windows EXE собирает артефакт, а Screenshot regressions (`.github/workflows/screenshots.yml`) на Ubuntu запускает проверку наборов кадров. Итоговый файл находится в `target/release/chess-hint.exe`. Для проверки распознавания на синтетических кадрах нужны Python, numpy, opencv-python-headless, scikit-learn, cairosvg и библиотека Cairo. Для обычной сборки уже есть веса в src/pieces.bin.
 
 ```powershell
 python tools/fixtures.py vendor/svg vendor/cases
@@ -106,7 +106,7 @@ SCENES=/tmp/scenes cargo test --release rendered_scenes -- --ignored --nocapture
 
 ### Автопроверка скриншотов 3D
 
-В версии 4.6.8 автотесты Screenshot regressions запускаются при push и pull request. Положите в tests/screenshots кадр без персональных данных и JSON с тем же именем. Например, для com-g8f6.png создайте com-g8f6.json.
+В версии 4.6.8 автотесты Screenshot regressions запускаются при push и pull request. Локально тот же набор запускает `python tools/scenes/check_screenshots.py`: он создаёт временные каталоги `CHESS_SCREENSHOTS` и `CHESS_PHOTOS` вне Git, рендерит сцены в обеих ориентациях и запускает ignored-тесты `screenshot_tests` и `perspective_photos`. workflow `.github/workflows/screenshots.yml` выполняет эту проверку на Ubuntu. Положите в tests/screenshots кадр без персональных данных и JSON с тем же именем. Например, для com-g8f6.png создайте com-g8f6.json.
 
 ```json
 {
@@ -128,6 +128,8 @@ SCENES=/tmp/scenes cargo test --release rendered_scenes -- --ignored --nocapture
 Файлы midgame.json, bishop-g4.json и opening.json описывают сцены для рендеринга в обеих ориентациях. Для проверки оригинала рядом с такой сценой добавьте в JSON поле image и положите соответствующий кадр рядом.
 
 Для проверки только границ положите фото и одноимённый JSON в tests/screenshots/perspective. В size укажите ширину и высоту кадра, в corners — углы поля по часовой стрелке. Для walnut.jpg и captured.jpg часть углов оценена за пределами кадра. Для showroom.webp размечено поле на переднем плане. Тест сравнивает углы крупнейшей найденной доски с разметкой. Поле tolerance задаёт допустимую ошибку по каждой оси в долях длинной стороны кадра. Для новых фотографий это 1,5%, для прежних по умолчанию 4%. Поле grid задаёт размер поля, по умолчанию 8. Сетка 10×10 проверяется только на геометрию. Он повторяет проверку с уменьшением и смещением. В этих ракурсах программа определяет только геометрию и не предлагает ход.
+
+В наборе 39 фотографий ракурсов, включая board-32..35. `perspective_photos` проверяет каждую в исходном масштабе и после уменьшения до 0.8 со смещением, то есть 78 проверок геометрии. Обычные тесты дополнительно страхуют от ложных срабатываний: `cool_tinted_boards_are_not_flat_views` и `rejects_cool_tinted_photo_boards` не дают принять холодные или фиолетовые клетки за Front, Side, Diagonal или мобильную фотографию.
 
 Профили камеры в src/grid_fit.rs откалиброваны по ракурсам из набора board-*. Числа задают преобразование единичного квадрата в плоскость кадра в единицах ширины захвата. Детектор подбирает положение и масштаб по перепадам яркости на границах клеток. Эти кадры служат регрессионной проверкой на известных ракурсах. Для оценки работы на новых ракурсах нужны независимые фотографии.
 
