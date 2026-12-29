@@ -871,7 +871,14 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
         let brush = CreateSolidBrush(0x241d19);
         FillRect(dc, &bounds, brush);
         DeleteObject(brush);
-        text(dc, left + 18, top + 14, "ChessHint   /   4.6", 0x91f78c, 23);
+        text(
+            dc,
+            left + 18,
+            top + 14,
+            "ChessHint   /   4.6.1",
+            0x91f78c,
+            23,
+        );
         let state = if s.status.is_empty() {
             format!("{} × {} px", r.n, r.n)
         } else {

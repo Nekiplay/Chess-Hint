@@ -203,6 +203,11 @@ impl Style {
                     }
                 }
             }
+            if old.is_none() && self == Slate {
+                if let Some((a, _)) = early(learned, &highlights(im)) {
+                    return Some(a);
+                }
+            }
             if let Some(position) = resolve(learned, old, seed) {
                 return Some(position);
             }
@@ -224,6 +229,116 @@ impl Style {
         resolve(observed, old, seed)
     }
 }
+// Recover short openings containing a capture. A missing target square
+// costs at least one move of its colour. Bound the search on noisy frames.
+fn early(obs: [i8; 64], marks: &[usize]) -> Option<(Cells, Board)> {
+    fn search(
+        b: &Board,
+        target: [u64; 2],
+        left: usize,
+        marks: u64,
+        budget: &mut usize,
+        found: &mut Option<Board>,
+    ) -> bool {
+        if *budget == 0 {
+            return true;
+        }
+        *budget -= 1;
+        let us = b.side_to_move();
+        let need =
+            |c: cozy_chess::Color| (target[c as usize] & !b.colors(c).0).count_ones() as usize;
+        if need(us) > left.div_ceil(2) || need(!us) > left / 2 {
+            return false;
+        }
+        if left == 0 {
+            if b.occupied().len() == 31 {
+                if found.as_ref().is_some_and(|p| cells(p) != cells(b)) {
+                    return true;
+                }
+                *found = Some(b.clone());
+            }
+            return false;
+        }
+        let direct = need(us) == left.div_ceil(2);
+        b.generate_moves(|moves| {
+            for m in moves {
+                let src = m.from.bitboard().0;
+                let dst = m.to.bitboard().0;
+                if src & target[us as usize] != 0
+                    || (direct && dst & target[us as usize] == 0)
+                    || (left == 1 && marks != 0 && (src | dst) != marks)
+                    || (b.occupied().len() == 31 && b.occupied().has(m.to))
+                {
+                    continue;
+                }
+                let mut next = b.clone();
+                next.play_unchecked(m);
+                if search(&next, target, left - 1, marks, budget, found) {
+                    return true;
+                }
+            }
+            false
+        })
+    }
+    if obs.iter().filter(|&&c| c != 0).count() != 31 {
+        return None;
+    }
+    let start = Board::default();
+    for flip in [false, true] {
+        let mask = if flip { 7 } else { 56 };
+        let mut target = [0; 2];
+        for (i, &c) in obs.iter().enumerate() {
+            if c != 0 {
+                target[usize::from(c < 0)] |= 1u64 << (i ^ mask)
+            }
+        }
+        let marks = if marks.len() == 2 {
+            marks.iter().fold(0, |bits, i| bits | 1u64 << (i ^ mask))
+        } else {
+            0
+        };
+        let mut fuel = 50000;
+        for depth in 3..=8 {
+            let mut found = None;
+            if search(&start, target, depth, marks, &mut fuel, &mut found) {
+                return None;
+            }
+            if let Some(b) = found {
+                let mut a = cells(&b);
+                if flip {
+                    a.reverse()
+                }
+                return Some((a, b));
+            }
+        }
+    }
+    None
+}
+#[test]
+fn captured_openings() {
+    for (moves, last) in [
+        ("e2e3 d7d5 e3e4 e7e6 e4d5 g8f6 f1b5 c7c6", vec![10, 18]),
+        ("b2b4 c7c5 d2d4 d7d6 f2f3 d8a5 h2h4 a5b4", vec![]),
+    ] {
+        let mut b = Board::default();
+        for m in moves.split_whitespace() {
+            b.play(m.parse().unwrap())
+        }
+        for flip in [false, true] {
+            let mut a = cells(&b);
+            if flip {
+                a.reverse()
+            }
+            let mark: Vec<usize> = last
+                .iter()
+                .map(|&i| if flip { 63 - i } else { i })
+                .collect();
+            let got = early(a.map(side), &mark);
+            assert_eq!(got.map(|v| v.0), Some(a), "{moves} {flip}");
+        }
+    }
+}
+
 fn resolve(obs: [i8; 64], old: Option<&Position>, seed: Option<&Board>) -> Option<Cells> {
     let mut best = None;
     let mut error = 3;
@@ -292,6 +407,11 @@ fn resolve(obs: [i8; 64], old: Option<&Position>, seed: Option<&Board>) -> Optio
     }
     if (error > 0 || ambiguous) && obs.iter().filter(|&&c| c != 0).count() == 32 {
         if let Some((a, _)) = opening(obs) {
+            return Some(a);
+        }
+    }
+    if error > 0 || ambiguous {
+        if let Some((a, _)) = early(obs, &[]) {
             return Some(a);
         }
     }
@@ -368,6 +488,7 @@ fn side(p: u8) -> i8 {
 }
 pub fn opening_board(a: Cells) -> Option<Board> {
     opening(a.map(side))
+        .or_else(|| early(a.map(side), &[]))
         .filter(|(raw, _)| *raw == a)
         .map(|(_, b)| b)
 }
@@ -676,7 +797,7 @@ fn camera_boards(im: &Image, found: &mut Vec<(Rect, Style)>) {
             let styles: &[Style] = if diag {
                 &[Diagonal]
             } else if a > c {
-                &[Front, Wood, Slate, Top, Low]
+                &[Front, Wood, Slate, Top, Low, Marble]
             } else {
                 &[Side]
             };
@@ -733,8 +854,19 @@ fn projected_boards() {
         }
         let mut b = Board::default();
         let mut prev = None;
-        for mv in ["", "e2e4", "d7d5", "g1f3", "g8f6"] {
-            if !mv.is_empty() {
+        for mv in ["", "e2e4", "d7d5", "g1f3", "g8f6", "capture"] {
+            if mv == "capture" {
+                let seq = match t {
+                    Slate => "e2e3 d7d5 e3e4 e7e6 e4d5 g8f6 f1b5 c7c6",
+                    Marble => "b2b4 c7c5 d2d4 d7d6 f2f3 d8a5 h2h4 a5b4",
+                    _ => continue,
+                };
+                b = Board::default();
+                prev = None;
+                for u in seq.split_whitespace() {
+                    b.play(u.parse().unwrap())
+                }
+            } else if !mv.is_empty() {
                 b.play(mv.parse().unwrap())
             }
             let mut frame = Image {
@@ -754,8 +886,10 @@ fn projected_boards() {
                     }
                 }
             }
-            if (mv == "d7d5" || mv == "g8f6") && t == Slate {
-                for (file, row) in if mv == "d7d5" {
+            if (mv == "d7d5" || mv == "g8f6" || mv == "capture") && t == Slate {
+                for (file, row) in if mv == "capture" {
+                    [(2., 1.), (2., 2.)]
+                } else if mv == "d7d5" {
                     [(3., 1.), (3., 3.)]
                 } else {
                     [(6., 0.), (5., 2.)]
@@ -806,7 +940,7 @@ fn projected_boards() {
             };
             let a = t.read(&crop, prev.as_ref(), None);
             assert_eq!(a, Some(cells(&b)), "{t:?}");
-            if mv == "g8f6" {
+            if mv == "g8f6" || mv == "capture" {
                 assert_eq!(t.read(&crop, None, None), Some(cells(&b)));
                 assert_eq!(
                     opening_board(cells(&b)).unwrap().side_to_move(),
