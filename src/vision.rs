@@ -186,7 +186,9 @@ impl Image {
         for (i, p) in out.iter_mut().enumerate() {
             let mut f = [0f32; 512];
             let mut dark = 0;
-            let mut bright = 0;
+            let mut core = 0;
+            let mut low = 255;
+            let mut high = 0;
             for y in 0..32 {
                 for x in 0..32 {
                     if !(6..26).contains(&x) && !(6..26).contains(&y) {
@@ -197,12 +199,21 @@ impl Image {
                         r.y + ((i as i32 / 8 * 64 + 2 * y + 1) * r.n) / 512,
                     );
                     let lum = gray(v);
+                    if (7..25).contains(&x) && (6..26).contains(&y) {
+                        low = low.min(lum);
+                        high = high.max(lum);
+                    }
                     let [b, g, red, _] = v.to_le_bytes();
                     if lum < 115 {
                         dark += 1
                     }
-                    if lum > 220 && red.max(g).max(b) - red.min(g).min(b) < 16 {
-                        bright += 1
+                    // Ignore printed edge coordinates when deciding occupancy.
+                    if (8..24).contains(&x)
+                        && (7..26).contains(&y)
+                        && ((lum < 115 && red.max(g).max(b) - red.min(g).min(b) < 46)
+                            || (lum > 200 && red.max(g).max(b) - red.min(g).min(b) < 20))
+                    {
+                        core += 1
                     }
                     let j = ((y / 2 * 16 + x / 2) * 2) as usize;
                     f[j] += (142 - lum).clamp(0, 85) as f32 / 340.;
@@ -211,7 +222,7 @@ impl Image {
                     }
                 }
             }
-            if dark < 12 && bright < 65 {
+            if core < 23 && high - low < 48 {
                 continue;
             }
             if dark > 700 {

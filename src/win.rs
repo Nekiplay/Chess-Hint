@@ -19,7 +19,7 @@ use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
     System::LibraryLoader::GetModuleHandleW,
-    UI::{HiDpi::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
+    UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
 #[derive(Clone, Default)]
@@ -69,7 +69,7 @@ fn engine_path() -> Option<PathBuf> {
     Some(path)
 }
 fn worker(rx: Receiver<Job>, tx: Sender<(u64, Result<Vec<Hint>, String>)>) {
-    let mut engine = None;
+    let mut engine = engine_path().and_then(|path| Engine::start(&path).ok());
     while let Ok(mut job) = rx.recv() {
         for newer in rx.try_iter() {
             job = newer
@@ -349,7 +349,7 @@ fn track(shared: Shared, commands: Receiver<Action>) {
     }
 }
 const KEY: u32 = 0x010203;
-const TRAY: u32 = WM_APP + 10;
+
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
@@ -502,8 +502,14 @@ unsafe fn paint(dc: HDC, s: &Scene, w: i32, h: i32, ox: i32, oy: i32) {
             b.colors(Color::White).len(),
             b.colors(Color::Black).len()
         );
-        if label.is_empty() {
+        if label.is_empty() || label == "Анализ…" {
             label = count
+        } else {
+            label = format!(
+                "Б {} • Ч {} | {label}",
+                b.colors(Color::White).len(),
+                b.colors(Color::Black).len()
+            );
         }
         let mut mon: MONITORINFO = zeroed();
         mon.cbSize = size_of::<MONITORINFO>() as u32;
@@ -528,7 +534,7 @@ unsafe fn paint(dc: HDC, s: &Scene, w: i32, h: i32, ox: i32, oy: i32) {
         };
         panel = (x, yy);
     }
-    if s.pos.is_some() || s.help || s.status.starts_with("Ошибка") {
+    if s.pos.is_some() || s.status.starts_with("Ошибка") {
         text(dc, panel.0, panel.1, &label, 0xffffff, size);
     }
     if s.help {
@@ -537,18 +543,45 @@ unsafe fn paint(dc: HDC, s: &Scene, w: i32, h: i32, ox: i32, oy: i32) {
         } else {
             "Лучший ход"
         };
-        for (i, str) in [
-            mode,
-            "Ctrl+X  Доска под мышью",
-            "Ctrl+Alt+F  Развернуть",
-            "Ctrl+Alt+V  Режим",
-            "Ctrl+Alt+P  Пауза",
-            "Ctrl+Alt+Q  Выход",
+        let left = 20 - ox;
+        let top = 28 - oy;
+        let bounds = RECT {
+            left,
+            top,
+            right: left + 390,
+            bottom: top + 270,
+        };
+        let brush = CreateSolidBrush(0x241d19);
+        FillRect(dc, &bounds, brush);
+        DeleteObject(brush);
+        text(dc, left + 18, top + 14, "ChessHint   /   4.0", 0x91f78c, 23);
+        let state = if s.status.is_empty() {
+            format!("{} × {} px", r.n, r.n)
+        } else {
+            s.status.clone()
+        };
+        text(
+            dc,
+            left + 18,
+            top + 47,
+            &format!("{mode}   •   {state}"),
+            0xf1d1b3,
+            15,
+        );
+        for (i, (shortcut, desc)) in [
+            ("Ctrl+X", "Выбрать доску под мышью"),
+            ("Ctrl+Alt+F", "Изменить ориентацию"),
+            ("Ctrl+Alt+V", "Сменить режим"),
+            ("Ctrl+Alt+P", "Пауза / продолжить"),
+            ("Insert", "Закрыть панель"),
+            ("Ctrl+Alt+Q", "Выйти из программы"),
         ]
         .iter()
         .enumerate()
         {
-            text(dc, 20 - ox, 45 - oy + i as i32 * 23, str, 0xffffff, 17);
+            let row = top + 81 + i as i32 * 29;
+            text(dc, left + 18, row, shortcut, 0x91f78c, 17);
+            text(dc, left + 134, row, desc, 0xffffff, 17);
         }
     }
 }
@@ -567,6 +600,27 @@ fn report(msg: &str) {
 }
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> isize {
     match msg {
+        WM_PAINT => {
+            let mut ps: PAINTSTRUCT = zeroed();
+            let dest = BeginPaint(hwnd, &mut ps);
+            let back = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as HDC;
+            if !back.is_null() && protected(hwnd) {
+                let r = ps.rcPaint;
+                BitBlt(
+                    dest,
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    back,
+                    r.left,
+                    r.top,
+                    SRCCOPY,
+                );
+            }
+            EndPaint(hwnd, &ps);
+            0
+        }
         WM_NCHITTEST => HTTRANSPARENT as isize,
         WM_ERASEBKGND => 1,
         WM_CLOSE => {
@@ -611,18 +665,22 @@ pub fn run() {
             report("Windows не подтвердила исключение из записи. Показ отключён.");
             return;
         }
-        let mut tray: NOTIFYICONDATAW = zeroed();
-        tray.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
-        tray.hWnd = hwnd;
-        tray.uID = 1;
-        tray.uFlags = NIF_ICON | NIF_MESSAGE;
-        tray.uCallbackMessage = TRAY;
-        tray.hIcon = LoadIconW(null_mut(), IDI_INFORMATION);
-        Shell_NotifyIconW(NIM_ADD, &tray);
+        if RegisterHotKey(hwnd, 6, MOD_NOREPEAT, VK_INSERT as u32) == 0 {
+            report(
+                "Insert уже используется. Закройте предыдущий экземпляр или освободите клавишу.",
+            );
+            DestroyWindow(hwnd);
+            return;
+        }
         let mut warning = String::new();
         for (i, key) in b"XFVPQ".iter().enumerate() {
             let mods = MOD_NOREPEAT | MOD_CONTROL | if i == 0 { 0 } else { MOD_ALT };
             if RegisterHotKey(hwnd, i as i32 + 1, mods, *key as u32) == 0 {
+                if *key == b'Q' {
+                    report("Занята комбинация выхода Ctrl+Alt+Q. Запуск отменён.");
+                    DestroyWindow(hwnd);
+                    return;
+                }
                 warning.push_str(&format!("Hotkey unavailable: {}\n", *key as char));
             }
         }
@@ -637,6 +695,7 @@ pub fn run() {
         let mem = CreateCompatibleDC(dc);
         let bitmap = CreateCompatibleBitmap(dc, w, h);
         let old = SelectObject(mem, bitmap);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, mem as isize);
         let mut msg: MSG = zeroed();
         let mut first = true;
         'main: loop {
@@ -655,17 +714,10 @@ pub fn run() {
                         3 => Action::Training,
                         4 => Action::Pause,
                         5 => break 'main,
+                        6 => Action::Help,
                         _ => continue,
                     };
                     let _ = tx.send(action);
-                } else if msg.message == TRAY {
-                    match msg.lParam as u32 {
-                        WM_LBUTTONUP => {
-                            let _ = tx.send(Action::Help);
-                        }
-                        WM_RBUTTONUP => break 'main,
-                        _ => {}
-                    }
                 } else {
                     TranslateMessage(&msg);
                     DispatchMessageW(&msg);
@@ -686,16 +738,19 @@ pub fn run() {
                     break;
                 }
                 paint(mem, &scene, w, h, ox, oy);
-                BitBlt(dc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
+
                 if first {
                     ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                     first = false;
                 }
+                InvalidateRect(hwnd, null(), 0);
+                UpdateWindow(hwnd);
             }
             MsgWaitForMultipleObjects(0, null(), 0, 12, QS_ALLINPUT);
         }
         ShowWindow(hwnd, SW_HIDE);
-        Shell_NotifyIconW(NIM_DELETE, &tray);
+
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         SelectObject(mem, old);
         DeleteObject(bitmap);
         DeleteDC(mem);

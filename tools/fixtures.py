@@ -24,3 +24,10 @@ for theme in themes:
                 alpha=rgba[:,:,3:]/255
                 img[:]=rgba[:,:,:3]*alpha+img*(1-alpha)
         (out/f'{theme}-{size}').write_bytes(cells.encode()+a.tobytes())
+        # Extra samples with coordinate glyphs and fractional rendering blur.
+        for j in range(8):
+            for col in (0,7):
+                cv2.putText(a,str(j+1),(24+round((col+.02)*size/8),12+round((j+.16)*size/8)),cv2.FONT_HERSHEY_SIMPLEX,size/1500,(15,15,15,255),1,cv2.LINE_AA)
+            cv2.putText(a,'abcdefgh'[j],(24+round((j+.88)*size/8)-1,12+size-2),cv2.FONT_HERSHEY_SIMPLEX,size/1500,(255,255,255,255),1,cv2.LINE_AA)
+        a=cv2.GaussianBlur(a,(3,3),.55)
+        (out/f'blur-{theme}-{size}').write_bytes(cells.encode()+a.tobytes())
