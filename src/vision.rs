@@ -58,6 +58,67 @@ impl Image {
     fn level(&self, x: i32, y: i32) -> i32 {
         gray(self.at(x, y))
     }
+    // BGRA pixels of the opaque coordinate backgrounds, at both edges.
+    pub fn has_labels(&self) -> bool {
+        let size = (self.w / 31).clamp(12, 21);
+        let mut hits = 0;
+        for i in 0..8 {
+            let x = (2 * i + 1) * self.w / 16;
+            for y in [2, self.h - size - 1] {
+                for dx in -2..=2 {
+                    hits += (self.at(x + dx, y) & 0xffffff == 0x191d24) as usize;
+                }
+            }
+        }
+        hits >= 12
+    }
+
+    // Only used with a captured overlay. Ignore GDI arrow, text, threat and
+    // hover colours. Keep the reference clean even across repeated repaints.
+    pub fn board_changed(&self, clean: &Self) -> bool {
+        if (self.w, self.h) != (clean.w, clean.h) {
+            return true;
+        }
+        for i in 0..64 {
+            let mut changed = 0;
+            for v in 4..20 {
+                for u in 4..20 {
+                    let x = (i % 8 * 24 + u) * self.w / 192;
+                    let y = (i / 8 * 24 + v) * self.h / 192;
+                    let p = self.at(x, y) & 0xffffff;
+                    if matches!(
+                        p,
+                        0x191d24
+                            | 0x202020
+                            | 0xffba3a
+                            | 0x38f477
+                            | 0x42b0ff
+                            | 0xff2121
+                            | 0xffba36
+                            | 0x42ece8
+                            | 0x1e2229
+                    ) {
+                        continue;
+                    }
+                    if p == 0xffffff
+                        && [(-2, 0), (2, 0), (0, -2), (0, 2)]
+                            .iter()
+                            .any(|&(dx, dy)| self.at(x + dx, y + dy) & 0xffffff == 0x191d24)
+                    {
+                        continue;
+                    }
+                    if (gray(p) - clean.level(x, y)).abs() > 48 {
+                        changed += 1;
+                        if changed >= 18 {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
     pub fn valid(&self, r: Rect) -> bool {
         r.n >= 128 && r.x >= 0 && r.y >= 0 && r.x + r.n <= self.w && r.y + r.n <= self.h
     }
@@ -468,6 +529,47 @@ mod tests {
         assert_eq!(r.square(406, 299, false), None);
         assert_eq!(r.square(149, 299, false), None);
         assert_eq!(r.square(405, 378, false), Some(Square::H1));
+    }
+
+    #[test]
+    fn arrows_over_reversed_board() {
+        for n in [256, 633] {
+            let r = Rect { x: 0, y: 0, n };
+            let mut clean = Image {
+                w: n,
+                h: n,
+                pixels: vec![0; (n * n) as usize],
+            };
+            draw(&mut clean, r, true);
+            let mut frame = Image {
+                w: n,
+                h: n,
+                pixels: clean.pixels.clone(),
+            };
+            assert!(!frame.has_labels());
+            let cx = 7 * n / 16;
+            for y in 0..n {
+                for x in 0..n {
+                    let i = (y * n + x) as usize;
+                    if y < 10 && (x * 8 % n - n / 2).abs() < n / 5 {
+                        frame.pixels[i] = 0x191d24;
+                    }
+                    if (x - cx).abs() < n / 140 && (11 * n / 16..13 * n / 16).contains(&y) {
+                        frame.pixels[i] = 0xffba3a;
+                    }
+                }
+            }
+            assert!(frame.has_labels());
+            assert!(!frame.board_changed(&clean));
+            for y in 11 * n / 16 - n / 32..11 * n / 16 + n / 32 {
+                for x in cx - n / 40..cx + n / 40 {
+                    if (x - cx).abs() > n / 140 {
+                        frame.pixels[(y * n + x) as usize] = 0;
+                    }
+                }
+            }
+            assert!(frame.board_changed(&clean));
+        }
     }
 
     #[test]

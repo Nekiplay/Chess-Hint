@@ -152,6 +152,39 @@ fn desktop() -> (i32, i32, i32, i32) {
         )
     }
 }
+// Follow the native game/browser window across minimization and resizing.
+fn owner(r: Rect) -> HWND {
+    unsafe {
+        GetAncestor(
+            WindowFromPoint(POINT {
+                x: r.x + r.n / 2,
+                y: r.y + r.n / 2,
+            }),
+            GA_ROOT,
+        )
+    }
+}
+fn minimized(hwnd: HWND) -> bool {
+    unsafe { IsWindow(hwnd) != 0 && IsIconic(hwnd) != 0 }
+}
+
+#[derive(Default)]
+struct Recovery {
+    host: HWND,
+    history: Option<Position>,
+    suspended: bool,
+}
+impl Recovery {
+    fn detach(&mut self, scene: &mut Scene) {
+        if let Some(p) = scene.pos.take() {
+            self.history = Some(p);
+        }
+        scene.hints.clear();
+        scene.stale = false;
+        scene.status = "Поиск доски…".into();
+    }
+}
+
 fn track(shared: Shared, commands: Receiver<Action>) {
     let (work, rx) = channel();
     let (results, answers) = channel();
@@ -171,6 +204,8 @@ fn track(shared: Shared, commands: Receiver<Action>) {
     let mut last_seen = Instant::now();
     let mut last_visible = Instant::now();
     let mut refresh = false;
+    let mut recovery = Recovery::default();
+    let mut clean: Option<Image> = None;
     loop {
         let now = Instant::now();
         for cmd in commands.try_iter() {
@@ -201,6 +236,8 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                     };
                     s.pos = None;
                     s.hints.clear();
+                    recovery = Recovery::default();
+                    clean = None;
                     previous = None;
                     key += 1;
                 }
@@ -211,6 +248,26 @@ fn track(shared: Shared, commands: Receiver<Action>) {
         if paused {
             thread::sleep(Duration::from_millis(80));
             continue;
+        }
+        if pick.is_none() && minimized(recovery.host) {
+            if !recovery.suspended {
+                recovery.suspended = true;
+                recovery.detach(&mut s);
+                previous = None;
+                clean = None;
+                key += 1;
+                publish(&shared, &s);
+            }
+            thread::sleep(Duration::from_millis(60));
+            continue;
+        }
+        if recovery.suspended {
+            recovery.suspended = false;
+            scan = now;
+            last_visible = now;
+        }
+        if !recovery.host.is_null() && unsafe { IsWindow(recovery.host) == 0 } {
+            recovery.host = null_mut();
         }
         for (id, result) in answers.try_iter() {
             if id == key {
@@ -235,6 +292,10 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                     r.y += y
                 }
                 let requested = pick.take();
+                let restoring = recovery.history.is_some() && s.pos.is_none();
+                if requested.is_none() && restoring && !recovery.host.is_null() {
+                    boxes.retain(|&r| owner(r) == recovery.host);
+                }
                 let chosen = if let Some((mx, my)) = requested {
                     boxes
                         .iter()
@@ -242,16 +303,38 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                         .copied()
                 } else {
                     s.area
-                        .locate(&boxes, last_seen.elapsed() > Duration::from_secs(1))
+                        .locate(
+                            &boxes,
+                            restoring || last_seen.elapsed() > Duration::from_secs(1),
+                        )
+                        .or_else(|| {
+                            if restoring {
+                                boxes.first().copied()
+                            } else {
+                                None
+                            }
+                        })
                 };
                 if let Some(area) = chosen {
-                    if requested.is_some() || area != s.area {
+                    let jitter = s.pos.is_some()
+                        && !s.stale
+                        && area.n == s.area.n
+                        && area.x.abs_diff(s.area.x) <= 1
+                        && area.y.abs_diff(s.area.y) <= 1;
+                    if requested.is_some() || (area != s.area && !jitter) {
                         if requested.is_some() || !area.near(s.area) {
-                            s.pos = None;
-                            s.hints.clear();
+                            if requested.is_some() {
+                                recovery = Recovery::default();
+                                s.pos = None;
+                                s.hints.clear();
+                            } else {
+                                recovery.detach(&mut s);
+                                recovery.host = owner(area);
+                            }
                             key += 1;
                             force = None;
                         }
+                        clean = None;
                         s.area = area;
                         previous = None;
                         last_seen = now;
@@ -266,13 +349,34 @@ fn track(shared: Shared, commands: Receiver<Action>) {
             }
         }
         let r = s.area;
-        if r.n > 0 {
+        if r.n > 0 && (s.pos.is_some() || recovery.host.is_null() || owner(r) == recovery.host) {
             if let Some(frame) = grab(r.x, r.y, r.n, r.n) {
                 let region = Rect { x: 0, y: 0, n: r.n };
                 if frame.score(region) >= 8 {
                     last_visible = now
                 }
-                if let Some(raw) = frame.read(region) {
+                // Some desktop capture paths include our own layered window.
+                // Compare only unobstructed pixels until the underlying board moves.
+                if frame.has_labels() {
+                    if s.pos.is_none() {
+                        // The renderer has not yet processed the previous detach.
+                        previous = None;
+                    } else if !refresh && clean.as_ref().is_some_and(|im| !frame.board_changed(im))
+                    {
+                        last_seen = now;
+                        if s.stale {
+                            s.stale = false;
+                            s.status.clear();
+                            publish(&shared, &s);
+                        }
+                    } else {
+                        recovery.detach(&mut s);
+                        key += 1;
+                        previous = None;
+                        clean = None;
+                        publish(&shared, &s);
+                    }
+                } else if let Some(raw) = frame.read(region) {
                     if previous == Some(raw) {
                         let same = s.pos.as_ref().is_some_and(|p| {
                             if p.flip {
@@ -282,13 +386,16 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                             }
                         });
                         if same && !refresh {
+                            clean = Some(frame);
                             last_seen = now;
                             if s.stale {
                                 s.stale = false;
                                 s.status.clear();
                                 publish(&shared, &s)
                             }
-                        } else if let Some(mut p) = Position::read(raw, s.pos.as_ref(), force) {
+                        } else if let Some(mut p) =
+                            Position::read(raw, s.pos.as_ref().or(recovery.history.as_ref()), force)
+                        {
                             if p.boards.len() == 2 {
                                 if let Some(side) = frame.pawn_turn(region, &p.a, p.flip) {
                                     p.boards.retain(|b| b.side_to_move() == side);
@@ -315,6 +422,11 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                                 boards: p.boards.clone(),
                                 training: s.training,
                             });
+                            clean = Some(frame);
+                            recovery.history = None;
+                            if recovery.host.is_null() {
+                                recovery.host = owner(r);
+                            }
                             s.pos = Some(p);
                             s.hints.clear();
                             refresh = false;
@@ -326,15 +438,16 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                     previous = None
                 }
             }
-            if last_seen.elapsed() > Duration::from_millis(220) && !s.stale {
+            if s.pos.is_some() && last_seen.elapsed() > Duration::from_millis(220) && !s.stale {
                 s.stale = true;
                 publish(&shared, &s)
             }
             if last_visible.elapsed() > Duration::from_secs(2) && s.pos.is_some() {
-                s.pos = None;
-                s.hints.clear();
+                recovery.detach(&mut s);
+                clean = None;
+                previous = None;
                 key += 1;
-                s.status = "Поиск доски…".into();
+                scan = now;
                 publish(&shared, &s);
             }
         }
@@ -568,7 +681,7 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
         let brush = CreateSolidBrush(0x241d19);
         FillRect(dc, &bounds, brush);
         DeleteObject(brush);
-        text(dc, left + 18, top + 14, "ChessHint   /   4.2", 0x91f78c, 23);
+        text(dc, left + 18, top + 14, "ChessHint   /   4.3", 0x91f78c, 23);
         let state = if s.status.is_empty() {
             format!("{} × {} px", r.n, r.n)
         } else {
@@ -838,6 +951,48 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn minimize_restore() {
+        use super::*;
+        unsafe {
+            let hwnd = CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                wide("STATIC").as_ptr(),
+                null(),
+                WS_POPUP,
+                0,
+                0,
+                256,
+                256,
+                null_mut(),
+                null_mut(),
+                GetModuleHandleW(null()),
+                null(),
+            );
+            assert!(!hwnd.is_null());
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            let mut s = Scene {
+                pos: Position::read(crate::position::cells(&Board::default()), None, None),
+                ..Default::default()
+            };
+            let mut rec = Recovery {
+                host: hwnd,
+                ..Default::default()
+            };
+            ShowWindow(hwnd, SW_MINIMIZE);
+            assert!(minimized(rec.host));
+            rec.detach(&mut s);
+            assert!(s.pos.is_none());
+            ShowWindow(hwnd, SW_RESTORE);
+            assert!(!minimized(rec.host));
+            let mut b = Board::default();
+            b.play("d2d4".parse().unwrap());
+            let p = Position::read(crate::position::cells(&b), rec.history.as_ref(), None).unwrap();
+            assert_eq!(p.boards, vec![b]);
+            DestroyWindow(hwnd);
+        }
+    }
+
     #[test]
     fn capture_toggle() {
         use super::*;

@@ -209,6 +209,36 @@ impl Position {
 mod tests {
     use super::*;
     #[test]
+    fn resume_after_zero_one_or_two_plies() {
+        for flip in [false, true] {
+            let raw = |board: &Board| {
+                let mut a = cells(board);
+                if flip {
+                    a.reverse();
+                }
+                a
+            };
+            let mut b: Board = "rnbqkb1r/ppp1pppp/5n2/3p4/3P4/5N1P/PPPNPPP1/R1BQKB1R b KQkq - 0 4"
+                .parse()
+                .unwrap();
+            let saved = Position {
+                flip,
+                a: cells(&b),
+                boards: vec![b.clone()],
+            };
+            for step in ["", "e7e6", "e2e3"] {
+                if !step.is_empty() {
+                    b.play(step.parse().unwrap());
+                }
+                let p = Position::read(raw(&b), Some(&saved), None).unwrap();
+                assert_eq!(p.flip, flip);
+                assert_eq!(p.boards, vec![b.clone()]);
+                assert_eq!(p.threats().has(Square::H3), step.is_empty());
+            }
+        }
+    }
+
+    #[test]
     fn queen_on_d3() {
         let b: Board = "r1b1k2r/pp3ppp/3bpn2/3qN3/3P4/1PpQ4/P4PPP/R1B1KB1R w - - 0 1"
             .parse()
