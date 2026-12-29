@@ -122,3 +122,70 @@ fn full_frames() {
     assert!(count > 0);
     assert_eq!(failed, 0, "failed frames out of {count}");
 }
+
+// Compare playing surfaces, ignoring frames, clocks and off-board pieces.
+// Corners may lie outside the photograph. Match cyclically for rotated views.
+#[test]
+#[ignore = "run python tools/scenes/check_screenshots.py"]
+fn perspective_photos() {
+    let root = std::env::var("CHESS_PHOTOS").unwrap();
+    let mut misses = Vec::new();
+    let strict = std::env::var_os("STRICT_PHOTOS").is_some();
+    let mut total = 0;
+    let mut recognized = 0;
+    for entry in fs::read_dir(root).unwrap() {
+        let path = entry.unwrap().path();
+        let data = fs::read(&path).unwrap();
+        let (header, bytes) = data.split_at(40);
+        let mut fields = header
+            .chunks_exact(4)
+            .map(|p| i32::from_le_bytes(p.try_into().unwrap()));
+        let mut value = || fields.next().unwrap();
+        let (w, h) = (value(), value());
+        let corners: [(i32, i32); 4] = std::array::from_fn(|_| (value(), value()));
+        let im = Image {
+            w,
+            h,
+            pixels: bytes
+                .chunks_exact(3)
+                .map(|p| u32::from_be_bytes([0, p[0], p[1], p[2]]))
+                .collect(),
+        };
+        assert_eq!(im.pixels.len(), (w * h) as usize);
+        let board = detect(&im).into_iter().max_by_key(|(r, _)| r.n);
+        let name = path.file_name().unwrap().to_str().unwrap();
+        total += 1;
+        eprintln!("{name} {board:?}");
+        // Only a missing detection is expected for these four cases.
+        // A wrong board or an unlisted miss must always fail.
+        let known_miss = matches!(
+            name,
+            "mobile.webp" | "walnut.jpg" | "showroom.webp" | "captured.jpg"
+        );
+        if board.is_none() && known_miss && !strict {
+            eprintln!("::warning::Board not detected in {name}");
+            continue;
+        }
+        let matched = board.is_some_and(|(r, style)| {
+            let points =
+                [(0., 0.), (1., 0.), (1., 1.), (0., 1.)].map(|(u, v)| style.point(r.n, u, v));
+            (0..4).any(|shift| {
+                points.iter().enumerate().all(|(i, &(x, y))| {
+                    let (a, b) = corners[(i + shift) % 4];
+                    (r.x + x - a).abs().max((r.y + y - b).abs()) <= w.max(h) / 25
+                })
+            })
+        });
+        if !matched {
+            misses.push(name.to_string());
+        } else {
+            recognized += 1;
+            if known_miss {
+                eprintln!("::notice::Remove {name} from the known misses");
+            }
+        }
+    }
+    assert!(total > 0);
+    eprintln!("Photo surfaces recognized: {recognized}/{total}");
+    assert!(misses.is_empty(), "missed surfaces {misses:?}");
+}

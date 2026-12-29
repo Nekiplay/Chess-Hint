@@ -65,7 +65,26 @@ def save(folder, case, frame, flip):
     frame.tofile(folder / "screen.rgb")
 
 
-with tempfile.TemporaryDirectory() as tmp:
+def prepare_photos(folder):
+    photos = DATA / "perspective"
+    labels = json.loads((DATA / "perspective.json").read_text())
+    if not labels or set(labels) != {p.name for p in photos.iterdir() if p.is_file()}:
+        raise ValueError("Photo files and perspective.json must match")
+    for name, (size, corners) in labels.items():
+        frame = cv2.imread(str(photos / name))
+        if (
+            frame is None
+            or list(frame.shape[1::-1]) != size
+            or np.shape(corners) != (4, 2)
+        ):
+            raise ValueError(name)
+        with (folder / name).open("wb") as file:
+            np.array([size, *corners], dtype="<i4").tofile(file)
+            cv2.cvtColor(frame, cv2.COLOR_BGR2RGB).tofile(file)
+
+
+with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as photos:
+    prepare_photos(Path(photos))
     renderer = Renderer()
     cases = json.loads((DATA / "cases.json").read_text())
     for name, case in cases.items():
@@ -102,6 +121,6 @@ with tempfile.TemporaryDirectory() as tmp:
             "--nocapture",
         ],
         cwd=ROOT,
-        env=dict(os.environ, CHESS_SCREENSHOTS=tmp),
+        env=dict(os.environ, CHESS_SCREENSHOTS=tmp, CHESS_PHOTOS=photos),
         check=True,
     )
