@@ -1,35 +1,38 @@
-# ChessHint Study
+# ChessHint Study (Rust / egui)
 
-A separate local chess board and completed-game review interface. It does not import the desktop-overlay modules, capture external windows, hook global input, or control another game. The existing Rust application and its build remain unchanged.
+Local board and completed-game review mode integrated into the existing ChessHint executable. No Python, separate interpreter, or second executable is required. The Windows overlay is unchanged. The study has no access to the overlay's screen captures or game-control APIs.
 
-## Run (Windows or Linux)
+## Run
 
-From the repository root:
+Windows (use the normal ChessHint build, including the bundled Stockfish):
 
 ```powershell
-python -m pip install -r src/study/requirements.txt
-python src/study/app.py
+.\ChessHint.exe --study
 ```
 
-Install a local UCI Stockfish executable from the official Stockfish distribution. Select it with **Stockfish executable**; if it is in PATH it is found automatically. The studio never downloads or starts an engine until asked to analyze. There is no network integration.
+From the repository root, after preparing the normal Windows Stockfish asset:
 
-- Open an existing PGN, import a FEN, or play a legal move on the studio's own board. Dragging only displays a ghost and floating piece; no move is committed before legal release. Illegal releases leave the position unchanged. Pawn promotion is selectable.
-- The move panel navigates the game. A new move can form a variation; PGN export follows the selected branch. Committed moves are atomically saved to `last.pgn` in `%LOCALAPPDATA%/ChessHintStudy` (Linux: `~/.local/share/ChessHintStudy`). Use **Last game** to reopen it. The studio never records an external match. 
-- **Analyze position** displays the white-perspective engine evaluation below the board and up to two plies of the principal variation. Captures in those plies are listed. **Preview continuation** shows the result without committing moves. **Play best locally** plays a legal engine move exclusively in this board.
-- Six board palettes, two piece-font styles, 2D, front, side and diagonal stylized 3D viewpoints; camera rotation and board flipping. Pieces are projected geometry and glyphs, not an external-screen classifier. Golden Walnut uses warm wood, gold trim and cream/dark-brown pieces; Graphite uses a grey/violet board with ivory/black pieces. These are original stylized reference themes, not copies of screenshot assets. This module does not perform screenshot recognition or training.
-- Local window-only keyboard shortcuts can be reassigned, including combinations. English/Russian switch in the top right. Settings are persisted separately.
-- **Review game** evaluates each played move compared with the engine's best root score from the same side's perspective. The labels use 50/100/200 centipawn loss thresholds for inaccuracy/mistake/blunder; the mate-score convention is 10,000. Average centipawn loss and a clearly labeled local linear accuracy estimate are calculated independently for each side. Opening = up to move 10 unless endgame; endgame = ≤ 2,600 centipawns of non-pawn, non-king material on both sides; otherwise middlegame. This is a training metric, not official Lichess/Chess.com accuracy or Elo.
-- The tactic panel shows geometric forks, pins, relative pins, skewers, and legal candidate fork moves. Select one to highlight the relevant squares. These patterns do not prove a forced material win.
+```powershell
+cargo run --locked --release -- --study
+```
 
-Example positions (load with Import FEN):
-- Initial position: `rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1`
-- After 1.e3 d5, with a white pawn still on d2: `rnbqkbnr/ppp1pppp/8/3p4/8/4P3/PPPP1PPP/RNBQKBNR w KQkq d6 0 2`
+On Linux, set `STOCKFISH` to the path to a local Stockfish executable or enter its path in the study GUI; then use the same Cargo command. Windows defaults to extracting the existing bundled Stockfish. Set a different local UCI executable in the GUI if desired. The study does not download anything, access an online game, or send external input.
+
+## Interface
+
+- Local legal board: 2D, front, side and diagonal stylized 3D viewpoints, six palettes (including Golden Walnut and Graphite), two piece styles and flip. The reference palettes are original procedural renderings, not trained external-screen classifiers.
+- Dragging renders a temporary ghost at the original cell; the position changes only on a legal release. Choose a promotion from the dialog. Import a full FEN, paste a PGN, or enter a local PGN filepath. Load and save the currently recorded main line, navigate earlier moves, or replay the last local match from `last.pgn`. Starting a different move from an earlier position replaces its later continuation in this local notebook.
+- Stockfish analyzes the local board on a background worker; its white-relative evaluation appears below the board. The preview shows its move plus the next reply when available, including captures. The best-move button or local shortcut applies a move only to the studio's own board. Arrows end before the destination center and are painted under the pieces.
+- Select current and potential geometric forks, pins, relative pins and skewers to highlight them. The strategy panel highlights open files, passed pawns and undeveloped minor pieces for the side to move. These are training cues, not proof of winning tactics or a guaranteed plan.
+- Full recorded-game review: select white/black and opening/middlegame/endgame. Thresholds for errors are 50/100/200 centipawn loss. Accuracy is an explicitly labeled local linear estimate, not Lichess/Chess.com accuracy or Elo. The mate score convention is approximately 10,000 centipawns. Opening = up to move 10 unless endgame; endgame = ≤ 2,600 CP of combined non-pawn/non-king material.
+- English/Russian flag selector, editable window-scoped key combinations. Local storage: `%LOCALAPPDATA%/ChessHintStudy` or `~/.local/share/ChessHintStudy`.
 
 ## Checks
 
 ```powershell
-python -m pip install pytest
-python -m pytest src/study/test_study.py -q
+cargo test --locked
+$env:STOCKFISH = "C:\\path\\to\\stockfish.exe"
+cargo test --locked study::uci::tests::real_uci -- --ignored
 ```
 
-On Linux without a display set `QT_QPA_PLATFORM=offscreen`. Tests cover PGN branches, legal moves, side-perspective score calculations, tactical examples, projected square mapping and drag release. A real Stockfish installation is a separate integration check.
+Tests cover PGN/FEN legality, branching main line, statistics, tactics, strategic features, camera/square projection, hotkeys and headless GUI rendering. A separate UCI test verifies two-ply analysis and game review with a real Stockfish executable.
