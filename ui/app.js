@@ -129,7 +129,41 @@ function pinned(g, s) {
   g.put(p, s);
   return pin;
 }
+const book = new Map();
+function opening() {
+  let name = "";
+  for (let k = index; k >= 0 && !name; k--)
+    name = book.get(rows[k].fen.split(" ")[0]);
+  $("opening").textContent = name || "";
+}
 function board() {
+  opening();
+  const possible = new Set();
+  $("forks").replaceChildren();
+  if ($("guides").checked) {
+    const g = new Chess(game.fen());
+    for (const move of g.moves({ verbose: true })) {
+      g.move(move.san);
+      const targets = attacks(g, move.to);
+      g.undo();
+      if (targets.length < 2) continue;
+      possible.add(move.to);
+      const btn = document.createElement("button");
+      btn.textContent =
+        tr("Вилка? ", "Fork? ") + move.san + " → " + targets.join(", ");
+      btn.onmouseenter = () => {
+        for (const t of targets)
+          document
+            .querySelector('[data-square="' + t + '"]')
+            .classList.add("victim");
+      };
+      btn.onmouseleave = () => {
+        for (const el of document.querySelectorAll(".victim"))
+          el.classList.remove("victim");
+      };
+      $("forks").append(btn);
+    }
+  }
   const squares = flip ? [...SQUARES].reverse() : SQUARES;
   const options = selected
     ? game.moves({ square: selected, verbose: true })
@@ -189,6 +223,7 @@ function board() {
         text.push(tr("Вилка ", "Fork ") + s + " → " + victims.join(", "));
       }
     }
+    if (possible.has(s)) cls += "possible ";
     if (selected === s) cls += "sel ";
     if (m) cls += m.isCapture() ? "hit" : "dot";
     const coord = (i % 8 === 0 ? s[1] : "") + (i >= 56 ? s[0] : "");
@@ -612,3 +647,13 @@ $("gear").onclick = () => {
   globalEditor();
   $("prefs").showModal();
 };
+
+fetch("openings")
+  .then((r) => r.text())
+  .then((data) => {
+    for (const line of data.trim().split("\n")) {
+      const [key, name] = line.split("\t");
+      book.set(key, name);
+    }
+    opening();
+  });

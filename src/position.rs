@@ -193,19 +193,9 @@ impl Position {
     }
     pub fn threats(&self) -> BitBoard {
         let b = &self.boards[0];
-        let occ = b.occupied();
         let mut danger = BitBoard::EMPTY;
-        for s in occ {
-            let color = b.color_on(s).unwrap();
-            let hit = match b.piece_on(s).unwrap() {
-                Piece::Pawn => get_pawn_attacks(s, color),
-                Piece::Knight => get_knight_moves(s),
-                Piece::Bishop => get_bishop_moves(s, occ),
-                Piece::Rook => get_rook_moves(s, occ),
-                Piece::Queen => get_bishop_moves(s, occ) | get_rook_moves(s, occ),
-                Piece::King => get_king_moves(s),
-            };
-            danger |= hit & b.colors(!color);
+        for s in b.occupied() {
+            danger |= attacked(b, s)
         }
         danger
     }
@@ -317,5 +307,60 @@ mod tests {
         assert_eq!(q.boards.len(), 1);
         assert_eq!(q.boards[0].side_to_move(), Color::Black);
         assert!(q.threats().has(Square::E4));
+    }
+}
+pub fn opening_name(a: &Cells) -> Option<&'static str> {
+    use std::{collections::HashMap, sync::LazyLock};
+    static BOOK: LazyLock<HashMap<&str, &str>> = LazyLock::new(|| {
+        include_str!("openings.tsv")
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .collect()
+    });
+    BOOK.get(placement(a).as_str()).copied()
+}
+pub fn attacked(b: &Board, s: Square) -> BitBoard {
+    let Some(color) = b.color_on(s) else {
+        return BitBoard::EMPTY;
+    };
+    let occ = b.occupied();
+    let hits = match b.piece_on(s).unwrap() {
+        Piece::Pawn => get_pawn_attacks(s, color),
+        Piece::Knight => get_knight_moves(s),
+        Piece::Bishop => get_bishop_moves(s, occ),
+        Piece::Rook => get_rook_moves(s, occ),
+        Piece::Queen => get_bishop_moves(s, occ) | get_rook_moves(s, occ),
+        Piece::King => get_king_moves(s),
+    };
+    hits & b.colors(!color)
+}
+pub fn forks(b: &Board) -> Vec<(Move, BitBoard)> {
+    let mut list = vec![];
+    b.generate_moves(|moves| {
+        for m in moves {
+            let mut next = b.clone();
+            next.play_unchecked(m);
+            let targets = attacked(&next, m.to);
+            if targets.len() >= 2 {
+                list.push((m, targets))
+            }
+        }
+        false
+    });
+    list
+}
+#[test]
+fn forks_and_book() {
+    let mut b = Board::default();
+    for m in ["e2e4", "c7c5"] {
+        b.play(m.parse().unwrap())
+    }
+    assert!(opening_name(&cells(&b)).unwrap().starts_with("B20"));
+    let b: Board = "r3k2r/8/4N3/1N6/8/8/8/4K3 w - - 0 1".parse().unwrap();
+    let lines = forks(&b);
+    for m in ["b5c7", "e6c7"] {
+        assert!(lines
+            .iter()
+            .any(|(mv, v)| mv.to_string() == m && v.has(Square::E8)));
     }
 }

@@ -218,6 +218,17 @@ impl Style {
         if self.score(im, Rect { x: 0, y: 0, n }) < 142 {
             return None;
         }
+        if self == Slate {
+            let obs = slate_bases(im);
+            if let Some(prev) = old {
+                if let Some(a) = marked_move(&highlights(im), prev, obs) {
+                    return Some(a);
+                }
+            }
+            if let Some(a) = resolve(obs, old, seed).filter(|a| a.map(side) == obs) {
+                return Some(a);
+            }
+        }
         if matches!(self, Low | Top | Front | Side | Wood | Slate) {
             let (a, h) = self.params();
             let mut learned = crate::occupancy::classify(im, a, h);
@@ -434,6 +445,49 @@ fn resolve(obs: [i8; 64], old: Option<&Position>, seed: Option<&Board>) -> Optio
             });
         }
     }
+    if error > 0 {
+        if let Some(p) = old {
+            let mut answer = None;
+            let mut conflict = false;
+            for b in &p.boards {
+                b.generate_moves(|moves| {
+                    for m in moves {
+                        let mask = if p.flip { 7 } else { 56 };
+                        if obs[m.from as usize ^ mask] != 0 {
+                            continue;
+                        }
+                        let mut c = b.clone();
+                        c.play_unchecked(m);
+                        c.generate_moves(|replies| {
+                            for reply in replies {
+                                if obs[reply.from as usize ^ mask] != 0 {
+                                    continue;
+                                }
+                                let mut next = c.clone();
+                                next.play_unchecked(reply);
+                                let mut a = cells(&next);
+                                if p.flip {
+                                    a.reverse()
+                                }
+                                if a.map(side) == obs {
+                                    if answer.is_some_and(|v| v != a) {
+                                        conflict = true;
+                                        return true;
+                                    }
+                                    answer = Some(a);
+                                }
+                            }
+                            false
+                        });
+                    }
+                    conflict
+                });
+            }
+            if !conflict && answer.is_some() {
+                return answer;
+            }
+        }
+    }
     if (error > 0 || ambiguous) && obs.iter().filter(|&&c| c != 0).count() == 32 {
         if let Some((a, _)) = opening(obs) {
             return Some(a);
@@ -643,6 +697,88 @@ fn marked_move(mark: &[usize], old: &Position, obs: [i8; 64]) -> Option<Cells> {
     }
 }
 
+// Fit internal boundaries, not piece-dependent samples from cell interiors.
+fn align_slate(im: &Image, r: Rect) -> Rect {
+    let mut best = (0, r);
+    let radius = (r.n / 38).max(5);
+    for n in r.n - radius..=r.n + radius {
+        let cx = r.x + r.n / 2;
+        let cy = r.y + Slate.point(r.n, 0.5, 0.5).1;
+        let x = cx - n / 2;
+        let y = cy - Slate.point(n, 0.5, 0.5).1;
+        let mut scores = [(0, 0); 2];
+        for offset in -5..=5 {
+            let mut sums = [0, 0];
+            for k in 1..8 {
+                for j in 0..8 {
+                    let u = k as f32 / 8.;
+                    let v = (j as f32 + 0.32) / 8.;
+                    for (axis, (px, py)) in [Slate.point(n, u, v), Slate.point(n, v, u)]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        let dx = i32::from(axis == 0);
+                        let dy = 1 - dx;
+                        let tile = |d| {
+                            let a = x + px + dx * (offset + d);
+                            let b = y + py + dy * (offset + d);
+                            if (0..im.w).contains(&a) && (0..im.h).contains(&b) {
+                                Slate.tile(im.at(a, b))
+                            } else {
+                                0
+                            }
+                        };
+                        if tile(0) != 0 && tile(0) == -tile(-1) {
+                            sums[axis] += 3
+                        }
+                        if tile(1) != 0 && tile(1) == -tile(-2) {
+                            sums[axis] += 1
+                        }
+                    }
+                }
+            }
+            for i in 0..2 {
+                if sums[i] > scores[i].0 {
+                    scores[i] = (sums[i], offset)
+                }
+            }
+        }
+        let q = Rect {
+            x: x + scores[0].1,
+            y: y + scores[1].1,
+            n,
+        };
+        let score = scores[0].0 + scores[1].0;
+        if score > best.0 && Slate.score(im, q) >= 155 {
+            best = (score, q)
+        }
+    }
+    best.1
+}
+fn slate_bases(im: &Image) -> [i8; 64] {
+    std::array::from_fn(|i| {
+        let mut votes = 0i32;
+        for v in [0.42, 0.5, 0.58, 0.66] {
+            for u in [0.34, 0.42, 0.5, 0.58, 0.66] {
+                let (x, y) =
+                    Slate.point(im.w, ((i % 8) as f32 + u) / 8., ((i / 8) as f32 + v) / 8.);
+                let p = im.at(x, y);
+                let [b, g, r, _] = p.to_le_bytes();
+                if r < 73 && g < 73 && b < 80 {
+                    votes -= 1
+                } else if r > 115 && r.saturating_sub(b) > 25 && g > b {
+                    votes += 1
+                }
+            }
+        }
+        if votes.abs() >= 9 {
+            votes.signum() as i8
+        } else {
+            0
+        }
+    })
+}
+
 pub fn detect(im: &Image) -> Vec<(Rect, Style)> {
     let mut found = Vec::new();
     for y in 3..im.h - 3 {
@@ -708,6 +844,11 @@ pub fn detect(im: &Image) -> Vec<(Rect, Style)> {
     if let Some(q) = framed_grid(im) {
         if !found.iter().any(|(r, t)| *t == Slate && r.near(q)) {
             found.push((q, Slate))
+        }
+    }
+    for (r, t) in &mut found {
+        if *t == Slate {
+            *r = align_slate(im, *r)
         }
     }
     found
@@ -1138,6 +1279,97 @@ fn resize_and_rescan() {
             position = Position::read(raw.unwrap(), position.as_ref(), None);
             assert_eq!(position.as_ref().unwrap().boards, vec![board.clone()]);
             old = Some(q);
+        }
+    }
+}
+
+#[test]
+fn slate_overlapping_heads() {
+    for flip in [false, true] {
+        let mut b = Board::default();
+        let mut prev = None;
+        for moves in ["", "e2e4", "d7d5", "e4d5 g8f6", "g1f3", "f6d5"] {
+            for m in moves.split_whitespace() {
+                b.play(m.parse().unwrap())
+            }
+            let mut a = cells(&b);
+            if flip {
+                a.reverse()
+            }
+            let mut im = Image {
+                w: 1007,
+                h: 815,
+                pixels: vec![0x29292c; 1007 * 815],
+            };
+            // Measured horizontal boundaries, independently of Style::point.
+            let rows = [89, 154, 222, 294, 371, 452, 538, 630, 728];
+            for j in 0..8 {
+                for y in rows[j]..rows[j + 1] {
+                    let width = 662. + 181. * (y - 89) as f32 / 639.;
+                    for x in 80..926 {
+                        let col = ((x as f32 - 503.) / width + 0.5) * 8.;
+                        if !(0.0..8.).contains(&col) {
+                            continue;
+                        }
+                        let c = if (col as usize + j) % 2 == 0 {
+                            0xe4d9d3
+                        } else {
+                            0x575461
+                        };
+                        im.pixels[y * 1007 + x] = c + 0x10101 * ((y - 89) / 32) as u32;
+                    }
+                }
+            }
+            for (i, p) in a.iter().enumerate() {
+                if *p == b'.' {
+                    continue;
+                }
+                let j = i / 8;
+                let cy = (rows[j] + rows[j + 1]) / 2;
+                let w = (662. + 181. * (cy - 89) as f32 / 639.) / 8.;
+                let cx = 503. + (i as f32 % 8. - 3.5) * w;
+                let color = if p.is_ascii_lowercase() {
+                    0x171719
+                } else {
+                    0xbda989
+                };
+                for (offset, rx, ry) in
+                    [(0., 0.282, 0.249), (0.29, 0.15, 0.31), (0.64, 0.177, 0.159)]
+                {
+                    for y in cy.saturating_sub(100)..cy + 32 {
+                        for x in cx as usize - 36..cx as usize + 36 {
+                            if ((x as f32 - cx) / (w * rx)).powi(2)
+                                + (((y as f32 - cy as f32) / w + offset) / ry).powi(2)
+                                < 1.
+                            {
+                                im.pixels[y * 1007 + x] = color;
+                            }
+                        }
+                    }
+                }
+            }
+            let candidates = detect(&im);
+            let q = candidates.iter().max_by_key(|(r, _)| r.n).unwrap();
+            assert!(
+                q.1 == Slate && q.0.n.abs_diff(843) < 15,
+                "{moves} {candidates:?}"
+            );
+            let r = q.0;
+            let h = Slate.height(r.n);
+            let crop = Image {
+                w: r.n,
+                h,
+                pixels: (0..h)
+                    .flat_map(|y| (0..r.n).map(move |x| (r.x + x, r.y + y)))
+                    .map(|(x, y)| im.at(x, y))
+                    .collect(),
+            };
+            assert_eq!(
+                Slate.read(&crop, prev.as_ref(), None),
+                Some(a),
+                "{moves} {flip} {r:?}"
+            );
+            prev = Position::read(a, prev.as_ref(), None);
         }
     }
 }

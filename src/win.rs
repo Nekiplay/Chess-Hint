@@ -28,6 +28,7 @@ struct Scene {
     style: Option<crate::perspective::Style>,
     pos: Option<Position>,
     hints: Vec<Hint>,
+    opening: Option<&'static str>,
     stale: bool,
     training: bool,
     status: String,
@@ -509,7 +510,14 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                                 training: s.training,
                             });
                             clean = Some(frame);
-                            crate::studio::record(s.pos.as_ref().or(recovery.history.as_ref()), &p);
+                            let prior = s.pos.as_ref().or(recovery.history.as_ref());
+                            crate::studio::record(prior, &p);
+                            if prior.is_none() || p.a == crate::position::cells(&Board::default()) {
+                                s.opening = None
+                            }
+                            if let Some(name) = crate::position::opening_name(&p.a) {
+                                s.opening = Some(name)
+                            }
                             recovery.history = None;
                             if recovery.host.is_null() {
                                 recovery.host = owner(r, s.style);
@@ -773,34 +781,31 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
             SelectObject(dc, prior);
             DeleteObject(pen);
         };
-        for sq in b.pinned() {
-            ring(sq, 0xef79c9)
-        }
-        for sq in b.occupied() {
-            let victims = p.targets(sq).1;
-            if victims.len() >= 2 {
-                ring(sq, 0x36baff);
-                for v in victims {
-                    ring(v, 0x36baff)
+        let mut notes = Vec::new();
+        if !s.stale {
+            for sq in b.pinned() {
+                ring(sq, 0xef79c9);
+                notes.push(format!("Связка {sq}"))
+            }
+            for sq in b.occupied() {
+                let victims = crate::position::attacked(b, sq);
+                if victims.len() >= 2 {
+                    notes.push(format!("Вилка {sq}"));
+                    ring(sq, 0x36baff);
+                    for v in victims {
+                        ring(v, 0x36baff)
+                    }
                 }
             }
-        }
-        for h in &s.hints {
-            if let Some(board) = p.boards.iter().find(|q| q.side_to_move() == h.side) {
-                if let Ok(m) = cozy_chess::util::parse_uci_move(board, &h.mv.to_string()) {
-                    let mut next = board.clone();
-                    if next.try_play(m).is_ok() {
-                        let after = Position {
-                            a: crate::position::cells(&next),
-                            flip: p.flip,
-                            boards: vec![next],
-                        };
-                        let targets = after.targets(h.mv.to).1;
-                        if targets.len() >= 2 {
-                            ring(h.mv.to, 0x36baff);
-                            for v in targets {
-                                ring(v, 0x36baff)
-                            }
+            for board in &p.boards {
+                for (m, targets) in crate::position::forks(board) {
+                    ring(m.to, 0x77f438);
+                    if hover.is_none() || hover == Some(m.from) {
+                        notes.push(format!("Вилка? {m}"))
+                    }
+                    if hover == Some(m.from) {
+                        for v in targets {
+                            ring(v, 0x36baff)
                         }
                     }
                 }
@@ -882,6 +887,30 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
         } else {
             y + r.n / 2 - size / 2
         };
+        let mut extra = Vec::new();
+        if let Some(name) = s.opening {
+            extra.push(name)
+        }
+        let tactics = notes.join(" · ");
+        if !tactics.is_empty() {
+            extra.push(&tactics)
+        }
+        for (i, line) in extra.into_iter().enumerate() {
+            let stride = (i as i32 + 1) * (size + 5);
+            let row = if yy == below && yy + stride + size + 4 <= mon.rcMonitor.bottom - oy {
+                yy + stride
+            } else if above - stride >= mon.rcMonitor.top - oy {
+                above - stride
+            } else {
+                y + stride
+            };
+            let cap = (r.n * 8 / (size * 5)).max(12) as usize;
+            let mut short = line.chars().take(cap).collect::<String>();
+            if line.chars().count() > cap {
+                short.push('…')
+            }
+            text(dc, x, row, &short, 0x91f78c, size);
+        }
         panel = (x, yy);
     }
     if s.pos.is_none() && s.status.starts_with("Доска найдена") {
@@ -911,7 +940,7 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
             dc,
             left + 18,
             top + 14,
-            "ChessHint   /   4.6.2",
+            "ChessHint   /   4.6.3",
             0x91f78c,
             23,
         );

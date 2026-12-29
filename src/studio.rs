@@ -102,6 +102,7 @@ pub fn start(path: PathBuf) -> std::io::Result<String> {
                 continue;
             }
             let (kind, body) = match route {
+                "openings" => ("text/plain", include_str!("openings.tsv").into()),
                 "" => (
                     "text/html",
                     include_str!("../ui/index.html").replace(

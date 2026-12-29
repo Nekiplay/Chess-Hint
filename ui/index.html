@@ -239,6 +239,18 @@
   #board div[data-label=""]:before {
     display: none;
   }
+  #forks button {
+    padding: 4px 8px;
+    margin: 2px;
+    color: #90ebbb;
+  }
+  #board .possible {
+    outline: 0.48cqw dashed #068d5d;
+    outline-offset: -0.8cqw;
+  }
+  #board .victim {
+    box-shadow: inset 0 0 0 0.58cqw #f39223;
+  }
 </style>
 <header>
   <strong><b>♞</b> ChessHint <span class="muted">Studio</span></strong>
@@ -263,7 +275,9 @@
   <aside>
     <section>
       <h3 id="tactics"></h3>
+      <div id="opening" class="muted"></div>
       <div id="pv"></div>
+      <div id="forks"></div>
       <div id="patterns"></div>
     </section>
     <section>
