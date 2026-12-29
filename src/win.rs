@@ -192,7 +192,7 @@ fn track(shared: Shared, commands: Receiver<Action>) {
     let (results, answers) = channel();
     thread::spawn(move || worker(rx, results));
     let mut s = Scene {
-        training: true,
+        training: false,
         status: "Поиск доски…".into(),
         ..Default::default()
     };
@@ -714,12 +714,22 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
             }
             SelectObject(dc, old_brush);
         }
+        let limit = if p.boards.len() == 1 { 4 } else { 2 };
+        let mut badges = Vec::new();
         for hint in &s.hints {
-            for (mv, reply) in std::iter::once((hint.mv, false)).chain(
-                hint.reply
-                    .filter(|_| s.hints.len() == 1 && !s.stale)
-                    .map(|m| (m, true)),
-            ) {
+            let moves = hint
+                .ranked
+                .iter()
+                .take(limit)
+                .enumerate()
+                .rev()
+                .map(|(i, m)| (*m, i + 1));
+            let reply_move = hint
+                .reply
+                .filter(|_| p.boards.len() == 1 && !s.stale)
+                .map(|m| (m, 0));
+            for (mv, rank) in reply_move.into_iter().chain(moves) {
+                let reply = rank == 0;
                 let a = center(mv.from);
                 let z = center(mv.to);
                 let color = if s.stale {
@@ -731,7 +741,7 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
                 } else {
                     0xffb042
                 };
-                let thickness = (r.n / if reply { 210 } else { 118 }).clamp(2, 9);
+                let thickness = (r.n / if reply || mv != hint.mv { 210 } else { 118 }).clamp(2, 9);
                 let dx = (z.0 - a.0) as f32;
                 let dy = (z.1 - a.1) as f32;
                 let len = dx.hypot(dy);
@@ -744,6 +754,18 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
                 };
                 let a = (a.0 + (unit.0 * pad) as i32, a.1 + (unit.1 * pad) as i32);
                 let z = (z.0 - (unit.0 * trim) as i32, z.1 - (unit.1 * trim) as i32);
+                if !reply {
+                    let distance = ((z.0 - a.0) as f32).hypot((z.1 - a.1) as f32);
+                    let offset = if distance < (size * 2) as f32 {
+                        size as f32 * 0.68
+                    } else {
+                        0.
+                    };
+                    let along = distance * 0.38;
+                    let x = z.0 - (unit.0 * along + unit.1 * offset) as i32;
+                    let y = z.1 - (unit.1 * along - unit.0 * offset) as i32;
+                    badges.push((x, y, rank, color));
+                }
                 let scale = (r.n as f32 * 0.023).min(len * 0.16) / len;
                 for (c, t) in [(0x202020, thickness + 3), (color, thickness)] {
                     // Break long shafts around occupied intermediate squares.
@@ -778,6 +800,16 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
                     }
                 }
             }
+        }
+        for (x, y, rank, color) in badges {
+            text(
+                dc,
+                x - size / 4,
+                y - size / 2,
+                &rank.to_string(),
+                color,
+                size,
+            );
         }
         // Mark forks and pins at the edge, leaving piece centres readable.
         let brush = SelectObject(dc, GetStockObject(HOLLOW_BRUSH));
@@ -865,12 +897,21 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
                 ))
             }
             for hint in &s.hints {
-                label.push_str(&format!("  {}", hint.mv));
-                if s.stale {
-                    label.push('?')
-                } else if s.hints.len() == 1 {
-                    if let Some(reply) = hint.reply {
-                        label.push_str(&format!(" → {reply}"))
+                if p.boards.len() > 1 {
+                    label.push_str(if hint.side == Color::White {
+                        "  Б"
+                    } else {
+                        "  Ч"
+                    });
+                }
+                for (i, m) in hint.ranked.iter().take(limit).enumerate() {
+                    label.push_str(&format!("  {}.{}", i + 1, m));
+                    if s.stale {
+                        label.push('?')
+                    } else if *m == hint.mv && p.boards.len() == 1 {
+                        if let Some(reply) = hint.reply {
+                            label.push_str(&format!(" → {reply}"));
+                        }
                     }
                 }
             }
@@ -964,7 +1005,7 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
             dc,
             left + 18,
             top + 14,
-            "ChessHint   /   4.6.9",
+            "ChessHint   /   4.6.10",
             0x91f78c,
             23,
         );

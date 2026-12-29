@@ -5,10 +5,11 @@ use std::{
     process::{Child, ChildStdout, Command, Stdio},
     time::{SystemTime, UNIX_EPOCH},
 };
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hint {
     pub side: Color,
     pub mv: Move,
+    pub ranked: Vec<Move>,
     pub reply: Option<Move>,
     pub score: Option<i32>,
 }
@@ -75,12 +76,12 @@ impl Engine {
             return Ok(None);
         }
         let early = b.fullmove_number() <= 5;
-        let n = if training { 5 } else { 1 };
+        let n = 4;
         self.send(&format!(
             "setoption name MultiPV value {n}\nposition fen {b}\ngo movetime 110"
         ))?;
-        let mut answers = [None; 5];
-        let mut options: [Option<(i32, Move)>; 5] = [None; 5];
+        let mut answers = [None; 4];
+        let mut options: [Option<(i32, Move)>; 4] = [None; 4];
         loop {
             let l = self.line()?;
             let a: Vec<_> = l.split_whitespace().collect();
@@ -90,6 +91,25 @@ impl Engine {
                     .and_then(|i| a.get(i + 1).copied())
             };
             if let Some(main) = get("bestmove") {
+                // Keep engine order independent of the training highlight.
+                let mut ranked = Vec::with_capacity(n);
+                for name in std::iter::once(main.to_string())
+                    .chain(options.iter().flatten().map(|(_, m)| m.to_string()))
+                {
+                    if let Ok(legal) = parse_uci_move(b, &name) {
+                        if b.is_legal(legal) {
+                            let mv = name
+                                .parse::<Move>()
+                                .map_err(|_| io::Error::other("Invalid move"))?;
+                            if !ranked.contains(&mv) {
+                                ranked.push(mv);
+                            }
+                            if ranked.len() == n {
+                                break;
+                            }
+                        }
+                    }
+                }
                 let mut chosen = main.to_string();
                 if training {
                     if let Some((score, first)) = options[0] {
@@ -123,6 +143,7 @@ impl Engine {
                             .iter()
                             .position(|v| v.is_some_and(|(_, m)| m.to_string() == chosen));
                         return Ok(Some(Hint {
+                            ranked,
                             reply: idx.and_then(|i| answers[i]),
                             score: options[0].map(|p| p.0),
                             side: b.side_to_move(),
@@ -134,7 +155,7 @@ impl Engine {
             }
             if let Some(idx) = get("multipv")
                 .and_then(|s| s.parse::<usize>().ok())
-                .filter(|&v| (1..=5).contains(&v))
+                .filter(|&v| (1..=4).contains(&v))
             {
                 answers[idx - 1] = a
                     .iter()
@@ -158,6 +179,18 @@ impl Engine {
 fn uci() {
     let mut e = Engine::start(Path::new(&std::env::var("STOCKFISH").unwrap())).unwrap();
     for training in [true, false, true] {
-        assert!(e.suggest(&Board::default(), training).unwrap().is_some());
+        let b = Board::default();
+        let hint = e.suggest(&b, training).unwrap().unwrap();
+        assert_eq!(hint.ranked.len(), 4);
+        for (i, m) in hint.ranked.iter().enumerate() {
+            assert!(b.is_legal(*m) && !hint.ranked[..i].contains(m));
+        }
+        if !training {
+            assert_eq!(hint.ranked[0], hint.mv);
+        }
+        assert!(hint.ranked.contains(&hint.mv));
     }
+    let forced: Board = "7k/8/5K1R/8/8/8/8/8 b - - 0 1".parse().unwrap();
+    let hint = e.suggest(&forced, false).unwrap().unwrap();
+    assert_eq!(hint.ranked, vec!["h8g8".parse::<Move>().unwrap()]);
 }

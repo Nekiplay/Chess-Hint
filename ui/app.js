@@ -51,8 +51,8 @@ function labels() {
     ),
     tactics: tr("Тактика и продолжение", "Tactics and continuation"),
     legend: tr(
-      "Зелёный — ход, синий — ответ, оранжевый — вилка, фиолетовый — связка, красный — взятие.",
-      "Green move · blue reply · orange fork · violet pin · red capture",
+      "1 — лучший ход, 2–4 — альтернативы, синий — ответ, оранжевый — вилка, фиолетовый — связка, красный — взятие.",
+      "1 best move · 2–4 alternatives · blue reply · orange fork · violet pin · red capture",
     ),
     flag: en ? "🇷🇺 RU" : "🇬🇧 EN",
   };
@@ -169,6 +169,7 @@ function board() {
     ? game.moves({ square: selected, verbose: true })
     : [];
   let arrows = "",
+    badges = "",
     text = [],
     html = "",
     holes = "";
@@ -180,7 +181,7 @@ function board() {
         '" cy="' +
         ((i >> 3) + 0.5) +
         '" r=".36" fill="black"/>';
-  function arrow(a, b, c) {
+  function arrow(a, b, c, rank = 0) {
     const i = squares.indexOf(a),
       j = squares.indexOf(b);
     const x = (i % 8) + 0.5,
@@ -190,6 +191,13 @@ function board() {
       length = Math.hypot(dx, dy);
     if (!length) return;
     const l = length - (game.get(b) ? 0.37 : 0.15);
+    if (rank) {
+      const along = .36 + (l - .36) * .62;
+      const offset = l < .85 ? .26 : 0;
+      const bx = x + (dx * along - dy * offset) / length;
+      const by = y + (dy * along + dx * offset) / length;
+      badges += `<g transform="translate(${bx} ${by})"><circle r=".155" fill="${c}" stroke="white" stroke-width=".02"/><text text-anchor="middle" y=".075" style="font: bold .215px sans-serif;fill:white">${rank}</text></g>`;
+    }
     arrows +=
       '<g transform="translate(' +
       x +
@@ -242,8 +250,15 @@ function board() {
   if (result?.move && result.move !== "-") {
     const g = new Chess(game.fen()),
       m = g.move(apply(result.move));
-    arrow(m.from, m.to, "#078448");
-    line = m.san;
+    const variants = (result.alternatives || []).map((uci) =>
+      new Chess(game.fen()).move(apply(uci)),
+    );
+    for (let i = variants.length - 1; i >= 0; i--) {
+      const v = variants[i];
+      arrow(v.from, v.to, "#38606b", i + 2);
+    }
+    arrow(m.from, m.to, "#078448", 1);
+    line = "1. " + m.san;
     const targets = attacks(g, m.to);
     if (targets.length) {
       text.push(
@@ -262,6 +277,7 @@ function board() {
       arrow(r.from, r.to, "#285cd2");
       line += " → " + r.san;
     }
+    variants.forEach((v, i) => { line += ` · ${i + 2}. ${v.san}`; });
   }
   $("board").innerHTML =
     html +
@@ -270,7 +286,7 @@ function board() {
     holes +
     '</mask></defs><g mask="url(#cut)">' +
     ($("guides").checked ? arrows : "") +
-    "</g></svg>";
+    "</g>" + ($("guides").checked ? badges : "") + "</svg>";
   $("pv").textContent = line;
   $("patterns").textContent = text.join(" · ") || "—";
 }
@@ -331,10 +347,10 @@ function stats() {
 async function evaluate(r) {
   if (r.eval) return r.eval;
   const raw = await (await fetch("eval?" + r.fen.replaceAll(" ", "_"))).text();
-  const [cp, move, reply] = raw.split(" ");
+  const [cp, move, reply, ...alternatives] = raw.trim().split(/\s+/);
   if (!move) throw Error(raw);
   r.cp = Number(cp);
-  return (r.eval = { cp: r.cp, move, reply });
+  return (r.eval = { cp: r.cp, move, reply, alternatives });
 }
 async function draw() {
   const id = ++generation;
