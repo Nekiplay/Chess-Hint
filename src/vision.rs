@@ -235,7 +235,7 @@ impl Image {
                             y: (y + oy).clamp(0, self.h - side),
                             n: side,
                         };
-                        let mut merit = self.score(q) * 12;
+                        let mut merit = self.score(q) * 24;
                         // Reward cell boundaries rather than a slightly shifted board.
                         for i in 1..8 {
                             for k in 0..8 {
@@ -690,6 +690,26 @@ mod tests {
         let found = im.detect();
         assert_eq!(found[0], small);
         assert!(old.near(found[0]));
+    }
+    #[test]
+    fn wide_flat_board_keeps_its_left_column() {
+        use cozy_chess::Square;
+        let mut im = Image {
+            w: 1920,
+            h: 1080,
+            pixels: vec![0x1d1d1d; 1920 * 1080],
+        };
+        let r = Rect {
+            x: 306,
+            y: 140,
+            n: 928,
+        };
+        draw(&mut im, r, false);
+        let boxes = im.detect();
+        assert_eq!(boxes[0], r);
+        assert_eq!(im.score(r), 64);
+        assert_eq!(r.square(r.x + 4, r.y + 4, false), Some(Square::A8));
+        assert_eq!(r.square(r.x + 4, r.y + 4, true), Some(Square::H1));
     }
 }
 
