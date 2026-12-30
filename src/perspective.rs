@@ -12,6 +12,7 @@ pub enum Style {
     Marble,
     Wood,
     Coach,
+    CoachWide,
     Mono,
     Low,
     Top,
@@ -28,7 +29,8 @@ impl Style {
             Slate => (0.785, 0.758),
             Marble => (0.71, 0.654),
             Wood => (0.908, 0.843),
-            Coach => (1., 0.712),
+            Coach => (1., 1.),
+            CoachWide => (1., 0.712),
             Mono => (1., 1.),
             Low => (0.49, 0.207),
             Top => (1., 1.),
@@ -109,8 +111,12 @@ impl Style {
             Marble if g > 210 && g - b > 10 && g >= r - 4 => 1,
             Wood if r > 205 && r - g > 32 && g - b > 30 => 1,
             Wood if (101..204).contains(&r) && r - g > 38 && g - b > 19 => -1,
-            Coach if r > 205 && g > 205 && b > 175 && b < r - 12 && (r - g).abs() < 20 => 1,
-            Coach if g > r + 15 && g > b + 30 && (100..180).contains(&g) => -1,
+            Coach | CoachWide
+                if r > 205 && g > 205 && b > 175 && b < r - 12 && (r - g).abs() < 20 =>
+            {
+                1
+            }
+            Coach | CoachWide if g > r + 15 && g > b + 30 && (100..180).contains(&g) => -1,
             Top if g >= 205 && b >= 190 => 1,
             Top if g < 190 && r > g + 5 && r - b < 72 => -1,
             Front | Side | Diagonal if g >= 209 && b >= 172 && g >= b => 1,
@@ -131,8 +137,8 @@ impl Style {
             Marble if r - b > 30 && r > 135 && r > g + 5 => 1,
             Wood if r < 125 && g < 88 && r - g < 44 => -1,
             Wood if r > 187 && g > 153 && r - g < 42 && b > 134 => 1,
-            Coach if r.min(g).min(b) > 220 => 1,
-            Coach if r.max(g).max(b) < 105 => -1,
+            Coach | CoachWide if r.min(g).min(b) > 220 => 1,
+            Coach | CoachWide if r.max(g).max(b) < 105 => -1,
             Low | Top | Front | Side | Diagonal if r < 73 && g < 74 && b < 85 && r - b < 20 => -1,
             Low | Top | Front | Side | Diagonal
                 if r - b > 33 && g - b > 11 && r - g < 69 && r > 83 && b < 216 =>
@@ -250,8 +256,8 @@ impl Style {
         if self.score(im, Rect { x: 0, y: 0, n }) < 142 {
             return None;
         }
-        if self == Coach {
-            return resolve(coach_bases(im), old, seed);
+        if matches!(self, Coach | CoachWide) {
+            return resolve(coach_bases(im, self), old, seed);
         }
         if self == Slate {
             let obs = slate_bases(im);
@@ -322,7 +328,7 @@ impl Style {
         observed
     }
 }
-fn coach_bases(im: &Image) -> [i8; 64] {
+fn coach_bases(im: &Image, style: Style) -> [i8; 64] {
     let n = im.w;
     let us = [
         0.15, 0.221, 0.293, 0.364, 0.435, 0.506, 0.578, 0.649, 0.72, 0.791, 0.862,
@@ -331,8 +337,8 @@ fn coach_bases(im: &Image) -> [i8; 64] {
         let (mut white, mut black) = (0, 0);
         for v in us {
             for u in us {
-                let (x, y) = Coach.point(n, ((i % 8) as f32 + u) / 8., ((i / 8) as f32 + v) / 8.);
-                match Coach.piece(im.at(x, y)) {
+                let (x, y) = style.point(n, ((i % 8) as f32 + u) / 8., ((i / 8) as f32 + v) / 8.);
+                match style.piece(im.at(x, y)) {
                     1 => white += 1,
                     -1 => black += 1,
                     _ => {}
@@ -969,7 +975,7 @@ fn slate_bases(im: &Image) -> [i8; 64] {
 pub fn detect(im: &Image) -> Vec<(Rect, Style)> {
     let mut found = Vec::new();
     for y in 3..im.h - 3 {
-        let mut last = [-10000; 5];
+        let mut last = [-10000; 6];
         for x in 3..im.w - 3 {
             let a = im.at(x - 2, y - 2);
             let b = im.at(x + 1, y - 2);
@@ -979,7 +985,10 @@ pub fn detect(im: &Image) -> Vec<(Rect, Style)> {
             {
                 continue;
             }
-            for (j, style) in [Slate, Marble, Wood, Mono, Coach].into_iter().enumerate() {
+            for (j, style) in [Slate, Marble, Wood, Mono, Coach, CoachWide]
+                .into_iter()
+                .enumerate()
+            {
                 if style.tile(a) == 0
                     || style.tile(a) != -style.tile(b)
                     || style.tile(im.at(x - 1, y - 2)) == style.tile(im.at(x, y - 2))
@@ -1350,78 +1359,81 @@ fn projected_boards() {
 #[test]
 fn coach_boards_both_orientations_restore_legal_move() {
     let n = 528;
-    let h = Coach.height(n);
     let colors = [0xebebd0, 0x739452, 0xfafafa, 0x303030];
-    let render = |board: &Board, flip: bool| {
-        let mut layout = cells(board);
-        if flip {
-            layout.reverse();
-        }
-        let mut im = Image {
-            w: n,
-            h,
-            pixels: vec![0x292a30; (n * h) as usize],
-        };
-        for y in 0..h {
-            for x in 0..n {
-                let Some(s) = Coach.square(Rect { x: 0, y: 0, n }, x, y, false) else {
-                    continue;
-                };
-                let i = s as usize ^ 56;
-                let (cx, cy) =
-                    Coach.point(n, ((i % 8) as f32 + 0.5) / 8., ((i / 8) as f32 + 0.5) / 8.);
-                let pixel =
-                    if layout[i] != b'.' && (x - cx).abs() <= n / 34 && (y - cy).abs() <= h / 30 {
+    for style in [Coach, CoachWide] {
+        let h = style.height(n);
+        let render = |board: &Board, flip: bool| {
+            let mut layout = cells(board);
+            if flip {
+                layout.reverse();
+            }
+            let mut im = Image {
+                w: n,
+                h,
+                pixels: vec![0x292a30; (n * h) as usize],
+            };
+            for y in 0..h {
+                for x in 0..n {
+                    let Some(s) = style.square(Rect { x: 0, y: 0, n }, x, y, false) else {
+                        continue;
+                    };
+                    let i = s as usize ^ 56;
+                    let (cx, cy) =
+                        style.point(n, ((i % 8) as f32 + 0.5) / 8., ((i / 8) as f32 + 0.5) / 8.);
+                    let pixel = if layout[i] != b'.'
+                        && (x - cx).abs() <= n / 34
+                        && (y - cy).abs() <= h / 30
+                    {
                         colors[if layout[i].is_ascii_uppercase() { 2 } else { 3 }]
                     } else {
                         colors[(i / 8 + i % 8) % 2]
                     };
-                im.pixels[(y * n + x) as usize] = pixel;
+                    im.pixels[(y * n + x) as usize] = pixel;
+                }
             }
-        }
-        im
-    };
-    for flip in [false, true] {
-        let mut b = Board::default();
-        let mut prev = None;
-        for mv in ["", "e2e4", "d7d5", "g1f3", "g8f6"] {
-            if !mv.is_empty() {
-                b.play(mv.parse().unwrap());
+            im
+        };
+        for flip in [false, true] {
+            let mut b = Board::default();
+            let mut prev = None;
+            for mv in ["", "e2e4", "d7d5", "g1f3", "g8f6"] {
+                if !mv.is_empty() {
+                    b.play(mv.parse().unwrap());
+                }
+                let im = render(&b, flip);
+                let boxes = detect(&im);
+                assert!(
+                    boxes
+                        .iter()
+                        .any(|(q, s)| *s == style && q.n.abs_diff(n) < 14),
+                    "{style:?} {flip} {mv} {boxes:?}"
+                );
+                let raw = style.read(&im, prev.as_ref(), None);
+                let mut expected = cells(&b);
+                if flip {
+                    expected.reverse();
+                }
+                assert_eq!(raw, Some(expected), "{style:?} {flip} {mv}");
+                if mv == "e2e4" {
+                    assert_eq!(style.read(&im, None, None), Some(expected));
+                    let start = Board::default();
+                    let a = cells(&start);
+                    let old = Position {
+                        a,
+                        flip,
+                        boards: vec![start],
+                    };
+                    let seen = style.read(&im, Some(&old), None).unwrap();
+                    let tracked = Position::read(seen, Some(&old), None).unwrap();
+                    assert_eq!(tracked.a, cells(&b));
+                    assert_eq!(tracked.flip, flip);
+                    assert!(tracked.boards.contains(&b));
+                }
+                prev = Position::read(raw.unwrap(), prev.as_ref(), None);
             }
-            let im = render(&b, flip);
-            let boxes = detect(&im);
-            assert!(
-                boxes
-                    .iter()
-                    .any(|(q, s)| *s == Coach && q.n.abs_diff(n) < 14),
-                "{flip} {mv} {boxes:?}"
-            );
-            let raw = Coach.read(&im, prev.as_ref(), None);
-            let mut expected = cells(&b);
-            if flip {
-                expected.reverse();
-            }
-            assert_eq!(raw, Some(expected), "{flip} {mv}");
-            if mv == "e2e4" {
-                assert_eq!(Coach.read(&im, None, None), Some(expected));
-                let start = Board::default();
-                let a = cells(&start);
-                let old = Position {
-                    a,
-                    flip,
-                    boards: vec![start],
-                };
-                let seen = Coach.read(&im, Some(&old), None).unwrap();
-                let tracked = Position::read(seen, Some(&old), None).unwrap();
-                assert_eq!(tracked.a, cells(&b));
-                assert_eq!(tracked.flip, flip);
-                assert!(tracked.boards.contains(&b));
-            }
-            prev = Position::read(raw.unwrap(), prev.as_ref(), None);
         }
     }
 }
-
 #[test]
 fn promotion_is_not_ambiguous_in_either_orientation() {
     let before: Board = "4r1k1/6p1/p7/2Q4R/8/1P6/PKP4p/4q3 b - - 1 41"
