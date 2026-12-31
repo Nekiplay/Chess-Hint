@@ -331,21 +331,44 @@ fn rating_limits() {
 }
 
 fn valid_mouse(value: &str) -> bool {
-    matches!(value, "click,0" | "click,1" | "drag,0" | "drag,1")
+    let Some((mode, dpi)) = value.rsplit_once(',') else {
+        return false;
+    };
+    matches!(mode, "click,0" | "click,1" | "drag,0" | "drag,1")
+        && dpi.bytes().all(|c| c.is_ascii_digit())
+        && dpi
+            .parse::<u32>()
+            .is_ok_and(|v| (100..=100000).contains(&v))
 }
 static MOUSE: std::sync::LazyLock<Mutex<String>> = std::sync::LazyLock::new(|| {
     Mutex::new(
         std::fs::read_to_string(root().join("mouse.txt"))
             .ok()
+            .map(|s| {
+                if s.matches(',').count() == 1 {
+                    format!("{s},800")
+                } else {
+                    s
+                }
+            })
             .filter(|s| valid_mouse(s))
-            .unwrap_or_else(|| "click,0".into()),
+            .unwrap_or_else(|| "click,0,800".into()),
     )
 });
 pub fn drag_move() -> bool {
     MOUSE.lock().unwrap().starts_with("drag,")
 }
 pub fn premove() -> bool {
-    MOUSE.lock().unwrap().ends_with(",1")
+    MOUSE.lock().unwrap().split(',').nth(1) == Some("1")
+}
+pub fn mouse_dpi() -> u32 {
+    MOUSE
+        .lock()
+        .unwrap()
+        .rsplit(',')
+        .next()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(800)
 }
 fn save_mouse(value: &str) -> std::io::Result<()> {
     let mut current = MOUSE.lock().unwrap();

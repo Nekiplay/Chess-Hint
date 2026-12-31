@@ -170,7 +170,25 @@ unsafe fn glide_to(
     if previous.is_some_and(|p| p != last) {
         return false;
     }
-    let path = crate::motion::Glide::new(last, target);
+    let mut path = crate::motion::Glide::new(last, target);
+    let mut speed = 10u32;
+    if SystemParametersInfoW(SPI_GETMOUSESPEED, 0, (&mut speed as *mut u32).cast(), 0) == 0
+        || !(1..=20).contains(&speed)
+    {
+        speed = 10;
+    }
+    let monitor = MonitorFromPoint(
+        POINT {
+            x: target.0,
+            y: target.1,
+        },
+        MONITOR_DEFAULTTONEAREST,
+    );
+    let (mut dx, mut dy) = (96, 96);
+    if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) != 0 || dx == 0 {
+        dx = 96;
+    }
+    path.tune(crate::studio::mouse_dpi(), speed, dx);
     let start = Instant::now();
     loop {
         if GetForegroundWindow() != host

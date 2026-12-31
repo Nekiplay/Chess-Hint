@@ -37,6 +37,7 @@ function labels() {
     branch: tr("Проверить вариант", "Explore line"),
     moves: tr("Запись ходов", "Moves"),
     stats: tr("Статистика", "Statistics"),
+    dpiLabel: tr("DPI мыши", "Mouse DPI"),
     mouseLabel: tr("Способ хода", "Move input"),
     mouseClicks: tr("Два клика", "Two clicks"),
     mouseDrag: tr("Перетаскивание", "Drag and drop"),
@@ -494,29 +495,31 @@ $("guides").onchange = () => {
   board();
 };
 const mouseMode = $("mouseMode"), premove = $("premove");
-let savedMouse = "click,0";
+const mouseDpi = $("mouseDpi");
+let savedMouse = "click,0,800";
 let savingMouse = false;
 async function syncMouse(save = false) {
-  if (savingMouse) return;
-  savingMouse = mouseMode.disabled = premove.disabled = true;
+  if (savingMouse || (save && !mouseDpi.reportValidity())) return;
+  savingMouse = mouseDpi.disabled = mouseMode.disabled = premove.disabled = true;
   $("mouseStatus").textContent = "";
-  const value = mouseMode.value + "," + Number(premove.checked);
+  const value = mouseMode.value + "," + Number(premove.checked) + "," + mouseDpi.valueAsNumber;
   try {
     const response = save
       ? await fetch("mouse?" + value, { method: "POST" })
       : await fetch("mouse", { cache: "no-store" });
     const result = (await response.text()).trim();
-    if (!response.ok || (save ? result !== "ok" : !/^(click|drag),[01]$/.test(result))) throw new Error();
+    if (!response.ok || (save ? result !== "ok" : !/^(click|drag),[01],[0-9]+$/.test(result))) throw new Error();
     savedMouse = save ? value : result;
   } catch {
     $("mouseStatus").textContent = tr("Ошибка настроек мыши", "Mouse settings error");
   } finally {
     mouseMode.value = savedMouse.split(",")[0];
-    premove.checked = savedMouse.endsWith(",1");
-    savingMouse = mouseMode.disabled = premove.disabled = false;
+    premove.checked = savedMouse.split(",")[1] === "1";
+    mouseDpi.value = savedMouse.split(",")[2];
+    savingMouse = mouseDpi.disabled = mouseMode.disabled = premove.disabled = false;
   }
 }
-mouseMode.onchange = premove.onchange = () => syncMouse(true);
+mouseDpi.onchange = mouseMode.onchange = premove.onchange = () => syncMouse(true);
 const rating = $("rating");
 let savedRating = 1500;
 async function syncRating(save = false) {

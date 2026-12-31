@@ -24,6 +24,13 @@ impl Glide {
             millis,
         }
     }
+    // SetCursorPos uses absolute pixels. Scale only elapsed time, preserving the target.
+    pub fn tune(&mut self, dpi: u32, speed: u32, display_dpi: u32) {
+        let gain = (dpi as f64 / 800.) * (speed as f64 / 10.) * (display_dpi as f64 / 96.);
+        self.millis = (self.millis as f64 / gain.sqrt().clamp(0.5, 2.))
+            .round()
+            .clamp(65., 800.) as u64;
+    }
     pub fn at(&self, elapsed: u64) -> Point {
         let t = elapsed.min(self.millis) as f64 / self.millis as f64;
         // Minimum-jerk timing along a quadratic arc.
@@ -107,4 +114,19 @@ fn aim_stays_inside_target() {
             }
         }
     }
+}
+
+#[test]
+fn speed_settings_preserve_target() {
+    let duration = |dpi, speed, display| {
+        let mut g = Glide::with_seed((0, 0), (500, 200), 10);
+        g.tune(dpi, speed, display);
+        assert_eq!(g.at(g.millis), (500, 200));
+        g.millis
+    };
+    let default = duration(800, 10, 96);
+    assert!(duration(1600, 10, 96) < default);
+    assert!(duration(800, 5, 96) > default);
+    assert!(duration(800, 10, 144) < default);
+    assert_eq!(duration(1600, 5, 96), default);
 }
