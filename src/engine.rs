@@ -17,6 +17,7 @@ pub struct Engine {
     child: Child,
     out: BufReader<ChildStdout>,
     rand: u64,
+    preview: Option<(Board, bool, Vec<Hint>)>,
 }
 impl Drop for Engine {
     fn drop(&mut self) {
@@ -42,6 +43,7 @@ impl Engine {
         let mut e = Self {
             child,
             out,
+            preview: None,
             rand: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
@@ -71,9 +73,22 @@ impl Engine {
         self.rand = self.rand.wrapping_mul(6364136223846793005).wrapping_add(1);
         self.rand >> 32
     }
+    // A provisional search is never sent to the overlay. Consume it only
+    // once, when the complete board (including turn and rights) is confirmed.
+    pub fn prepare(&mut self, board: &Board, training: bool) -> io::Result<()> {
+        let hints = self.suggestions(std::slice::from_ref(board), training)?;
+        self.preview = Some((board.clone(), training, hints));
+        Ok(())
+    }
+
     // Publish both potential turns together. Training randomization must not
     // displace either side's top move when the turn is unknown.
     pub fn suggestions(&mut self, boards: &[Board], training: bool) -> io::Result<Vec<Hint>> {
+        if let Some((candidate, mode, hints)) = self.preview.take() {
+            if training == mode && boards == std::slice::from_ref(&candidate) {
+                return Ok(hints);
+            }
+        }
         let mut hints = Vec::new();
         for board in boards {
             if let Some(hint) = self.suggest(board, training && boards.len() == 1)? {
@@ -207,6 +222,19 @@ fn uci() {
         .unwrap();
     let unknown =
         crate::position::Position::read(crate::position::cells(&game), None, None).unwrap();
+    e.prepare(&game, false).unwrap();
+    let prepared = e.preview.as_ref().unwrap().2.clone();
+    assert_eq!(
+        e.suggestions(std::slice::from_ref(&game), false).unwrap(),
+        prepared
+    );
+    assert!(e.preview.is_none());
+    e.prepare(&game, false).unwrap();
+    let other = game.null_move().unwrap();
+    let changed = e.suggestions(&[other], false).unwrap();
+    assert_eq!(changed[0].side, Color::Black);
+    assert!(e.preview.is_none());
+    e.prepare(&game, true).unwrap();
     let hints = e.suggestions(&unknown.boards, true).unwrap();
     assert_eq!(hints.len(), 2);
     for (hint, side) in hints.iter().zip([Color::White, Color::Black]) {

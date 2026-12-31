@@ -54,7 +54,7 @@ enum Action {
     Help,
 }
 struct Job {
-    key: u64,
+    key: Option<u64>,
     boards: Vec<Board>,
     training: bool,
 }
@@ -75,23 +75,31 @@ fn worker(rx: Receiver<Job>, tx: Sender<(u64, Result<Vec<Hint>, String>)>) {
     let mut engine = engine_path().and_then(|path| Engine::start(&path).ok());
     while let Ok(mut job) = rx.recv() {
         for newer in rx.try_iter() {
-            job = newer
+            // Speculative analysis must never displace a confirmed request.
+            if newer.key.is_some() || job.key.is_none() {
+                job = newer;
+            }
         }
         if engine.is_none() {
             engine = engine_path().and_then(|path| Engine::start(&path).ok());
         }
         let Some(e) = engine.as_mut() else {
-            let _ = tx.send((
-                job.key,
-                Err("Не удалось запустить встроенный Stockfish".into()),
-            ));
+            if let Some(key) = job.key {
+                let _ = tx.send((key, Err("Не удалось запустить встроенный Stockfish".into())));
+            }
+            continue;
+        };
+        let Some(key) = job.key else {
+            if e.prepare(&job.boards[0], job.training).is_err() {
+                engine = None;
+            }
             continue;
         };
         let result = e.suggestions(&job.boards, job.training).map_err(|_| {
             engine = None;
             "Ошибка Stockfish".to_owned()
         });
-        if tx.send((job.key, result)).is_err() {
+        if tx.send((key, result)).is_err() {
             return;
         }
     }
@@ -194,8 +202,8 @@ fn track(shared: Shared, commands: Receiver<Action>) {
     let mut pick = None;
     let mut paused = false;
     let mut previous = None;
-    let mut released = Instant::now();
     let mut key = 0;
+    let mut ready = None;
     let mut force = None;
     let mut last_seen = Instant::now();
     let mut last_visible = Instant::now();
@@ -269,7 +277,7 @@ fn track(shared: Shared, commands: Receiver<Action>) {
         if !recovery.host.is_null() && unsafe { IsWindow(recovery.host) == 0 } {
             recovery.host = null_mut();
         }
-        for (id, result) in answers.try_iter() {
+        for (id, result) in ready.take().into_iter().chain(answers.try_iter()) {
             if id == key {
                 match result {
                     Ok(h) => {
@@ -284,15 +292,19 @@ fn track(shared: Shared, commands: Receiver<Action>) {
         // Never interpret the dragged sprite or its translucent source as a move.
         if unsafe { GetAsyncKeyState(VK_LBUTTON as i32) } < 0 {
             previous = None;
-            released = now;
-        }
-        if released.elapsed() < Duration::from_millis(115) {
             last_seen = now;
             last_visible = now;
             thread::sleep(Duration::from_millis(15));
             continue;
         }
-        if now >= scan {
+        // The cropped read below is enough while the same board is visible.
+        // Leave full-screen detection for explicit picks and lost tracking.
+        if now >= scan
+            && (pick.is_some()
+                || s.pos.is_none()
+                || last_visible.elapsed() > Duration::from_millis(120)
+                || last_seen.elapsed() > Duration::from_millis(500))
+        {
             scan = now + Duration::from_secs(1);
             let (x, y, w, h) = desktop();
             if let Some(full) = grab(x, y, w, h) {
@@ -472,6 +484,24 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                 } else if let Some(raw) = sample {
                     let settled =
                         crate::vision::Settling::ready(&mut previous, raw, &frame, Instant::now());
+                    if !settled
+                        && force.is_none()
+                        && previous.as_ref().is_some_and(|p| p.should_prepare())
+                    {
+                        if let Some(old) = s.pos.as_ref().or(recovery.history.as_ref()) {
+                            let mut view = raw;
+                            if old.flip {
+                                view.reverse();
+                            }
+                            if let Some((_, _, next)) = old.transition(&view) {
+                                let _ = work.send(Job {
+                                    key: None,
+                                    boards: vec![next],
+                                    training: s.training,
+                                });
+                            }
+                        }
+                    }
                     if settled {
                         let same = s.pos.as_ref().is_some_and(|p| {
                             if p.flip {
@@ -537,7 +567,7 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                                 force = None;
                             }
                             let _ = work.send(Job {
-                                key,
+                                key: Some(key),
                                 boards: p.boards.clone(),
                                 training: s.training,
                             });
@@ -588,9 +618,15 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                 publish(&shared, &s);
             }
         }
-        thread::sleep(
-            Duration::from_millis(if r.n > 0 { 30 } else { 70 }).saturating_sub(now.elapsed()),
-        );
+        // Wake on an engine result rather than holding it for another frame.
+        // Process commands first on the next iteration so invalidated keys are dropped.
+        let delay =
+            Duration::from_millis(if r.n > 0 { 30 } else { 70 }).saturating_sub(now.elapsed());
+        ready = match answers.recv_timeout(delay) {
+            Ok(answer) => Some(answer),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        };
     }
 }
 const KEY: u32 = 0x010203;

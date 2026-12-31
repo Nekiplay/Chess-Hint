@@ -723,6 +723,11 @@ pub struct Settling {
 }
 
 impl Settling {
+    // At 30 ms per frame this leaves about 120 ms of the stability window.
+    pub fn should_prepare(&self) -> bool {
+        self.samples == 2
+    }
+
     pub fn ready(
         state: &mut Option<Self>,
         cells: [u8; 64],
@@ -783,5 +788,35 @@ fn moving_pawn_does_not_commit_a_short_move() {
         assert!(!tick(300, 215, "e2e4"));
         assert!(!tick(390, 215, "e2e4"));
         assert!(tick(470, 215, "e2e4"));
+    }
+}
+
+#[test]
+fn preview_once_before_confirmation() {
+    use std::time::{Duration, Instant};
+    let now = Instant::now();
+    let mut state = None;
+    let frame = Image {
+        w: 400,
+        h: 400,
+        pixels: vec![0; 160000],
+    };
+    let b = cozy_chess::Board::default();
+    for (offset, mv) in [(0, "e2e3"), (90, "e2e4")] {
+        let mut next = b.clone();
+        next.play(mv.parse().unwrap());
+        for ms in [0, 30, 60, 90, 120, 150] {
+            let ready = Settling::ready(
+                &mut state,
+                crate::position::cells(&next),
+                &frame,
+                now + Duration::from_millis(offset + ms),
+            );
+            assert_eq!(state.as_ref().unwrap().should_prepare(), ms == 30);
+            assert_eq!(ready, ms == 150);
+            if offset == 0 && ms == 60 {
+                break;
+            }
+        }
     }
 }
