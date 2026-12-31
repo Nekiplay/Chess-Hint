@@ -967,6 +967,8 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
             "Последний ход?"
         } else if s.capture && s.hints.iter().any(|h| !h.plan.is_empty()) {
             "Сбор фигур без потерь"
+        } else if p.is_learn() && crate::learn::needs_defense(&p.a) {
+            "Защита"
         } else if p.boards.len() == 2 {
             "Обе стороны"
         } else if s.last_mover == Some(Color::White) && b.side_to_move() == Color::Black {

@@ -560,6 +560,10 @@ fn star_plan(a: &Cells, side: Color) -> Option<Vec<Move>> {
 
 // A capture is safe when every opponent reply can be recaptured. Lichess
 // Learn treats an unprotected capture as losing one of the player's pieces.
+pub fn needs_defense(a: &Cells) -> bool {
+    !safe_after(a, Color::White)
+}
+
 fn safe_after(a: &Cells, side: Color) -> bool {
     let mut replies = Vec::new();
     moves_from(a, !side, None, &mut replies);
@@ -677,9 +681,16 @@ pub fn suggestions_with(a: &Cells, boards: &[Board], capture: bool) -> Vec<Hint>
             ms = star_rank(a, side, ms);
         } else {
             let depth = if ms.len() > 24 { 2 } else { 3 };
+            let defend = side == Color::White && !safe_after(a, side);
             let mut scored: Vec<(i32, Generated)> = ms
                 .into_iter()
-                .map(|m| (-search(&m.next, !side, depth - 1, i32::MIN, i32::MAX), m))
+                .map(|m| {
+                    let mut score = -search(&m.next, !side, depth - 1, i32::MIN, i32::MAX);
+                    if defend && safe_after(&m.next, side) {
+                        score += 1_000_000;
+                    }
+                    (score, m)
+                })
                 .collect();
             scored.sort_by_key(|(s, _)| -s);
             ms = scored.into_iter().map(|(_, m)| m).collect();
@@ -903,6 +914,31 @@ mod tests {
         let b = from_placement("2r5/8/3b4/2P5/8/1P6/2B5/8");
         let plan = &suggestions_with(&b, &boards(&b), true)[0].plan;
         assert_eq!(plan.len(), 4);
+    }
+
+    #[test]
+    fn protection_level_seven_shows_a_safe_defense() {
+        let canonical = from_placement("rr6/3q4/4n3/4P1B1/7P/P7/1B1N1PP1/R5K1");
+        assert!(needs_defense(&canonical));
+        for flip in [false, true] {
+            let mut raw = canonical;
+            if flip {
+                raw.reverse();
+            }
+            let p = Position::read(raw, None, Some(flip)).unwrap();
+            let hints = suggestions(&p.a, &p.boards);
+            let white = hints.iter().find(|h| h.side == Color::White).unwrap();
+            let generated = moves_free(&p.a, Color::White, None);
+            let defense = generated
+                .iter()
+                .find(|m| m.mv == white.mv)
+                .expect("legal defense move");
+            assert!(
+                safe_after(&defense.next, Color::White),
+                "white hint must defend all pieces"
+            );
+            assert!(hints.iter().any(|h| h.side == Color::Black));
+        }
     }
 
     #[test]
