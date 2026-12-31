@@ -407,10 +407,16 @@ impl Image {
                         r.x + ((i as i32 % 8 * 64 + 2 * x + 1) * r.n) / 512,
                         r.y + ((i as i32 / 8 * 64 + 2 * y + 1) * r.n) / 512,
                     );
-                    // Lichess tints the whole selected square olive. Keep the
-                    // neutral piece pixels and restore the dark tile beneath it.
+                    // Remove the red check glow and olive selection background
+                    // before measuring the neutral silhouette of a Lichess piece.
                     let [b, g, red, _] = v.to_le_bytes();
-                    let v = if lichess
+                    let v = if lichess && red.saturating_sub(g) > 60 && red.saturating_sub(b) > 85 {
+                        if (i / 8 + i % 8) % 2 == 0 {
+                            0xfff0d9b5
+                        } else {
+                            0xffb58863
+                        }
+                    } else if lichess
                         && (75..125).contains(&red)
                         && red.abs_diff(g) < 15
                         && g.saturating_sub(b) > 40
