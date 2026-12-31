@@ -2441,3 +2441,63 @@ fn lichess_castling_annotations_are_not_pieces() {
         assert_eq!(Lichess.read(&im, None, None), Some(cells));
     }
 }
+
+#[test]
+fn lichess_checked_king_in_best_moves() {
+    let a = crate::position::cells(
+        &"4Q2k/7p/1p1bP1p1/p2b2r1/P7/5R1P/8/7K b - - 0 1"
+            .parse()
+            .unwrap(),
+    );
+    // Synthetic crown, cross and base on a red radial highlight.
+    let king = [
+        "                ",
+        "       ##       ",
+        "      ####      ",
+        "       ##       ",
+        "       ##       ",
+        "   ## #### ##   ",
+        "  #### ## ####  ",
+        "  ############  ",
+        "  ############  ",
+        "   ##########   ",
+        "    ########    ",
+        "    ########    ",
+        "    ########    ",
+        "    ########    ",
+        "                ",
+        "                ",
+    ];
+    for flip in [false, true] {
+        let mut raw = a;
+        if flip {
+            raw.reverse();
+        }
+        let mut im = lichess_board(&[b'.'; 64], false, 320);
+        let k = if flip { 56 } else { 7 };
+        for y in 0i32..40 {
+            for x in 0i32..40 {
+                let d = ((x - 20).pow(2) + (y - 20).pow(2)) as f32;
+                let f = (1. - d.sqrt() / 36.).clamp(0., 1.);
+                let mut color = lichess_pixel(
+                    181 + (50. * f) as i32,
+                    136 - (136. * f) as i32,
+                    99 - (99. * f) as i32,
+                );
+                if king[(y * 16 / 40) as usize].as_bytes()[(x * 16 / 40) as usize] == b'#' {
+                    color = lichess_pixel(25, 25, 25);
+                }
+                im.pixels[((k / 8 * 40 + y) * 320 + k % 8 * 40 + x) as usize] = color;
+            }
+        }
+        assert!(detect(&im).iter().any(|(q, s)| *s == Lichess && q.n == 320));
+        let read = Lichess.read(&im, None, None).unwrap();
+        assert_eq!(read[k as usize], b'k');
+        raw[k as usize] = read[k as usize];
+        let p = Position::read_mode(raw, None, None, crate::learn::Mode::Off).unwrap();
+        assert_eq!(p.flip, flip);
+        assert_eq!(p.boards.len(), 1);
+        assert_eq!(p.boards[0].side_to_move(), cozy_chess::Color::Black);
+        assert!(p.boards[0].is_legal("h8g7".parse().unwrap()));
+    }
+}
