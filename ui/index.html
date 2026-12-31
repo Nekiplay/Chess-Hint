@@ -313,6 +313,18 @@
         ><span id="show"></span><input type="checkbox" id="guides" checked
       /></label>
       <label class="split">
+        <span id="mouseLabel"></span>
+        <select id="mouseMode" disabled>
+          <option value="click" id="mouseClicks"></option>
+          <option value="drag" id="mouseDrag"></option>
+        </select>
+      </label>
+      <label class="split">
+        <span id="premoveLabel"></span>
+        <input id="premove" type="checkbox" disabled />
+      </label>
+      <small id="mouseStatus" role="status"></small>
+      <label class="split">
         <span id="ratingLabel"></span>
         <input id="rating" type="number" min="400" max="3000" required disabled />
       </label>

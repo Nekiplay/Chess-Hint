@@ -485,3 +485,45 @@ fn countdown_tracks_position() {
     assert!(!timer.matches(&board));
     assert!(ThinkTimer::start(&board, &hint, now).is_none());
 }
+
+// A premove onto our own pawn is blocked as long as that pawn stays put.
+pub fn pawn_recapture(board: &Board, capture: Move, reply: Move) -> Option<Move> {
+    if capture.to != reply.to
+        || board.piece_on(capture.to) != Some(cozy_chess::Piece::Pawn)
+        || board.color_on(capture.to) != Some(!board.side_to_move())
+        || !board.is_legal(capture)
+    {
+        return None;
+    }
+    let mut next = board.clone();
+    next.play(capture);
+    next.is_legal(reply).then_some(reply)
+}
+
+#[test]
+fn premove_requires_a_legal_recapture_on_the_pawn() {
+    for (fen, take, answer, other) in [
+        (
+            "4k3/8/8/3p4/4P3/5P2/8/4K3 b - - 0 10",
+            "d5e4",
+            "f3e4",
+            "d5d4",
+        ),
+        (
+            "4k3/8/5p2/4p3/3P4/8/8/4K3 w - - 0 10",
+            "d4e5",
+            "f6e5",
+            "d4d5",
+        ),
+    ] {
+        let mut b: Board = fen.parse().unwrap();
+        let take = take.parse().unwrap();
+        let answer = answer.parse().unwrap();
+        let other = other.parse().unwrap();
+        assert_eq!(pawn_recapture(&b, take, answer), Some(answer));
+        assert_eq!(pawn_recapture(&b, other, answer), None);
+        assert_eq!(pawn_recapture(&b, take, other), None);
+        b.play(other);
+        assert!(!b.is_legal(answer));
+    }
+}

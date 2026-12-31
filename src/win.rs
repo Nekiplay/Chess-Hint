@@ -65,7 +65,7 @@ impl Scene {
         let [hint] = self.hints.as_slice() else {
             return None;
         };
-        let mv = *hint.ranked.first()?;
+        let mut mv = *hint.ranked.first()?;
         if !p.is_learn() && self.mode.exercise().is_none() {
             let [board] = p.boards.as_slice() else {
                 return None;
@@ -73,6 +73,13 @@ impl Scene {
             let legal = cozy_chess::util::parse_uci_move(board, &mv.to_string()).ok()?;
             if board.side_to_move() != hint.side || !board.is_legal(legal) {
                 return None;
+            }
+            let player = if p.flip { Color::Black } else { Color::White };
+            if crate::studio::premove() && hint.side != player {
+                if hint.mv != mv {
+                    return None;
+                }
+                mv = crate::engine::pawn_recapture(board, mv, hint.reply?)?;
             }
         }
         Some(Play {
@@ -135,10 +142,25 @@ unsafe extern "system" fn mouse_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT
     CallNextHookEx(null_mut(), code, w, l)
 }
 
+struct HeldButton(bool);
+impl Drop for HeldButton {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe {
+                let mut up: INPUT = zeroed();
+                up.r#type = INPUT_MOUSE;
+                up.Anonymous.mi.dwFlags = MOUSEEVENTF_LEFTUP;
+                SendInput(1, &up, size_of::<INPUT>() as i32);
+            }
+        }
+    }
+}
+
 unsafe fn glide_to(
     host: HWND,
     target: crate::motion::Point,
     previous: Option<crate::motion::Point>,
+    dragging: bool,
 ) -> bool {
     let mut pt: POINT = zeroed();
     if GetCursorPos(&mut pt) == 0 {
@@ -152,7 +174,7 @@ unsafe fn glide_to(
     let start = Instant::now();
     loop {
         if GetForegroundWindow() != host
-            || GetAsyncKeyState(VK_LBUTTON as i32) < 0
+            || (GetAsyncKeyState(VK_LBUTTON as i32) < 0) != dragging
             || GetAsyncKeyState(VK_ESCAPE as i32) < 0
             || GetCursorPos(&mut pt) == 0
             || (pt.x, pt.y) != last
@@ -217,18 +239,21 @@ fn play_once(s: &Scene, req: &Play, host: HWND) -> bool {
         if !points.iter().copied().all(focused) {
             return false;
         }
+        let drag = crate::studio::drag_move();
+        let mut held = HeldButton(false);
         let mut previous = None;
         for (x, y) in points {
+            let dragging = held.0;
             if !focused((x, y))
-                || GetAsyncKeyState(VK_LBUTTON as i32) < 0
-                || !glide_to(host, (x, y), previous)
+                || (GetAsyncKeyState(VK_LBUTTON as i32) < 0) != dragging
+                || !glide_to(host, (x, y), previous, dragging)
             {
                 return false;
             }
             thread::sleep(Duration::from_millis(15));
             let mut cursor: POINT = zeroed();
             if !focused((x, y))
-                || GetAsyncKeyState(VK_LBUTTON as i32) < 0
+                || (GetAsyncKeyState(VK_LBUTTON as i32) < 0) != dragging
                 || GetAsyncKeyState(VK_ESCAPE as i32) < 0
                 || GetCursorPos(&mut cursor) == 0
                 || cursor.x != x
@@ -242,7 +267,22 @@ fn play_once(s: &Scene, req: &Play, host: HWND) -> bool {
                 input.Anonymous.mi.dwFlags = flags;
                 input
             });
-            if SendInput(2, clicks.as_ptr(), size_of::<INPUT>() as i32) != 2 {
+            let events = if !drag {
+                &clicks[..]
+            } else if dragging {
+                &clicks[1..]
+            } else {
+                &clicks[..1]
+            };
+            let sent = SendInput(
+                events.len() as u32,
+                events.as_ptr(),
+                size_of::<INPUT>() as i32,
+            ) as usize;
+            if sent > 0 {
+                held.0 = events[sent - 1].Anonymous.mi.dwFlags == MOUSEEVENTF_LEFTDOWN;
+            }
+            if sent != events.len() {
                 return false;
             }
             previous = Some((x, y));
@@ -1740,6 +1780,7 @@ pub fn run() {
         let mut timer: Option<crate::engine::ThinkTimer> = None;
         let mut tooltip = None;
         let mut displayed = Scene::default();
+        let mut premove = crate::studio::premove();
         let hook = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), inst, 0);
         if hook.is_null() {
             report("MOUSE5 unavailable");
@@ -1817,6 +1858,11 @@ pub fn run() {
             let cursor_ok = GetCursorPos(&mut cursor) != 0;
             let next = {
                 let mut d = shared.lock().unwrap();
+                let enabled = crate::studio::premove();
+                if enabled != premove {
+                    premove = enabled;
+                    d.dirty = true;
+                }
                 let scene = &d.scene;
                 let board = scene.pos.as_ref().and_then(|p| match p.boards.as_slice() {
                     [b] if !p.is_learn() && scene.mode == crate::learn::Mode::Off => Some(b),

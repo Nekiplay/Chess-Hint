@@ -37,6 +37,10 @@ function labels() {
     branch: tr("Проверить вариант", "Explore line"),
     moves: tr("Запись ходов", "Moves"),
     stats: tr("Статистика", "Statistics"),
+    mouseLabel: tr("Способ хода", "Move input"),
+    mouseClicks: tr("Два клика", "Two clicks"),
+    mouseDrag: tr("Перетаскивание", "Drag and drop"),
+    premoveLabel: tr("Премув при взятии нашей пешки", "Premove pawn recaptures"),
     ratingLabel: tr("Рейтинг для таймера (10+0)", "Timer rating (10+0)"),
     settings: tr("Настройки", "Settings"),
     shortcuts: tr("Клавиши тренажёра", "Trainer shortcuts"),
@@ -489,6 +493,30 @@ $("guides").onchange = () => {
   localStorage.guides = $("guides").checked ? "on" : "off";
   board();
 };
+const mouseMode = $("mouseMode"), premove = $("premove");
+let savedMouse = "click,0";
+let savingMouse = false;
+async function syncMouse(save = false) {
+  if (savingMouse) return;
+  savingMouse = mouseMode.disabled = premove.disabled = true;
+  $("mouseStatus").textContent = "";
+  const value = mouseMode.value + "," + Number(premove.checked);
+  try {
+    const response = save
+      ? await fetch("mouse?" + value, { method: "POST" })
+      : await fetch("mouse", { cache: "no-store" });
+    const result = (await response.text()).trim();
+    if (!response.ok || (save ? result !== "ok" : !/^(click|drag),[01]$/.test(result))) throw new Error();
+    savedMouse = save ? value : result;
+  } catch {
+    $("mouseStatus").textContent = tr("Ошибка настроек мыши", "Mouse settings error");
+  } finally {
+    mouseMode.value = savedMouse.split(",")[0];
+    premove.checked = savedMouse.endsWith(",1");
+    savingMouse = mouseMode.disabled = premove.disabled = false;
+  }
+}
+mouseMode.onchange = premove.onchange = () => syncMouse(true);
 const rating = $("rating");
 let savedRating = 1500;
 async function syncRating(save = false) {
@@ -732,6 +760,7 @@ fetch("keys")
 $("gear").onclick = () => {
   syncMode();
   syncRating();
+  syncMouse();
   globalEditor();
   $("prefs").showModal();
 };
