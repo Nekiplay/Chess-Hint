@@ -294,7 +294,7 @@ impl Image {
         })
     }
 
-    fn marked_squares(&self, r: Rect, flip: bool) -> Option<[bool; 64]> {
+    pub(crate) fn marked_squares(&self, r: Rect, flip: bool) -> Option<[bool; 64]> {
         if !self.valid(r) {
             return None;
         }

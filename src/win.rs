@@ -577,7 +577,15 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                         } else if let Some(mut p) = Position::read_mode(
                             raw,
                             s.pos.as_ref().or(recovery.history.as_ref()),
-                            force,
+                            force.or_else(|| {
+                                if s.style == Some(crate::perspective::Style::Lichess)
+                                    && s.mode == crate::learn::Mode::Off
+                                {
+                                    crate::perspective::lichess_flip(&frame)
+                                } else {
+                                    None
+                                }
+                            }),
                             s.mode,
                         ) {
                             let prior = s.pos.as_ref().or(recovery.history.as_ref());
