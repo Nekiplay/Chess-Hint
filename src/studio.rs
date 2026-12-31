@@ -1,7 +1,4 @@
-use crate::{
-    engine::Engine,
-    position::{cells, Position},
-};
+use crate::engine::Engine;
 use cozy_chess::{Board, GameStatus};
 use std::{
     io::{BufRead, BufReader, Write},
@@ -15,43 +12,23 @@ pub fn root() -> PathBuf {
         .unwrap_or_else(std::env::temp_dir)
         .join("ChessHint")
 }
-pub fn record(old: Option<&Position>, p: &Position) {
-    let Some(old) = old else { return };
-    if old.a == p.a {
-        return;
-    }
-    for b in &old.boards {
-        let mut mv = None;
-        b.generate_moves(|moves| {
-            for m in moves {
-                let mut next = b.clone();
-                next.play_unchecked(m);
-                if cells(&next) == p.a {
-                    mv = Some((cozy_chess::util::display_uci_move(b, m).to_string(), next));
-                    return true;
-                }
-            }
-            false
-        });
-        if let Some((m, next)) = mv {
-            let _ = std::fs::create_dir_all(root());
-            let file = root().join("last.tsv");
-            let prior = std::fs::read_to_string(&file).unwrap_or_default();
-            let mut text = if *b != Board::default()
-                && prior
-                    .lines()
-                    .last()
-                    .is_some_and(|s| s.ends_with(&b.to_string()))
-            {
-                prior
-            } else {
-                format!("start\t{b}\n")
-            };
-            text.push_str(&format!("{m}\t{next}\n"));
-            let _ = std::fs::write(file, text);
-            return;
-        }
-    }
+pub fn record(b: &Board, mv: cozy_chess::Move, next: &Board) {
+    let m = cozy_chess::util::display_uci_move(b, mv);
+    let _ = std::fs::create_dir_all(root());
+    let file = root().join("last.tsv");
+    let prior = std::fs::read_to_string(&file).unwrap_or_default();
+    let mut text = if *b != Board::default()
+        && prior
+            .lines()
+            .last()
+            .is_some_and(|s| s.ends_with(&b.to_string()))
+    {
+        prior
+    } else {
+        format!("start\t{b}\n")
+    };
+    text.push_str(&format!("{m}\t{next}\n"));
+    let _ = std::fs::write(file, text);
 }
 pub fn title() -> String {
     format!("ChessHint Studio · {}", std::process::id())

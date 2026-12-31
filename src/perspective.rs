@@ -657,6 +657,9 @@ fn resolve(obs: [i8; 64], old: Option<&Position>, seed: Option<&Board>) -> Optio
     }
     if error > 0 {
         if let Some(p) = old {
+            if let Some(a) = p.alternate_observation(obs) {
+                return Some(a);
+            }
             let mut answer = None;
             let mut conflict = false;
             for b in &p.boards {
@@ -2096,4 +2099,44 @@ fn gap_does_not_guess_a_promotion() {
     after.play("a7a8q".parse().unwrap());
     after.play("h8g7".parse().unwrap());
     assert!(crate::position::recover_gap(&b, cells(&after).map(side), false, 2).is_err());
+}
+
+#[test]
+fn infer_mover_after_uncertain_turn() {
+    for (fen, mv) in [
+        ("4k3/8/8/3p4/4P3/8/8/4K3 w - - 0 12", "e4d5"),
+        ("4k3/8/8/3p4/4P3/8/8/4K3 b - - 0 12", "d5e4"),
+        ("4k3/8/8/3p4/4P3/8/8/4K3 b - - 0 12", "e8d7"),
+    ] {
+        let board: Board = fen.parse().unwrap();
+        let mut next = board.clone();
+        next.play(mv.parse().unwrap());
+        for flip in [false, true] {
+            for stale in [false, true] {
+                let mut old = Position::read(cells(&board), None, Some(false)).unwrap();
+                assert_eq!(old.boards.len(), 2);
+                if stale {
+                    old.boards
+                        .retain(|b| b.side_to_move() != board.side_to_move());
+                }
+                old.flip = flip;
+                let mut raw = cells(&next);
+                if flip {
+                    raw.reverse();
+                }
+                assert_eq!(resolve(raw.map(side), Some(&old), None), Some(raw));
+                let p = Position::read(raw, Some(&old), None).unwrap();
+                let (before, played, after) = old.transition(&p.a).unwrap();
+                assert_eq!(before.side_to_move(), board.side_to_move());
+                assert_eq!(played.to_string(), mv);
+                assert_eq!(p.boards, vec![after]);
+                assert_eq!(p.boards[0].side_to_move(), !board.side_to_move());
+                assert!(p.transition(&p.a).is_none());
+                raw.reverse();
+                let rotated = Position::read(raw, Some(&p), None).unwrap();
+                assert_eq!(rotated.boards, p.boards);
+                assert_ne!(rotated.flip, p.flip);
+            }
+        }
+    }
 }

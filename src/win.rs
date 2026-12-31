@@ -28,6 +28,7 @@ struct Scene {
     style: Option<crate::perspective::Style>,
     pos: Option<Position>,
     hints: Vec<Hint>,
+    last_mover: Option<Color>,
     opening: Option<&'static str>,
     stale: bool,
     training: bool,
@@ -490,9 +491,18 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                         } else if let Some(mut p) =
                             Position::read(raw, s.pos.as_ref().or(recovery.history.as_ref()), force)
                         {
-                            if s.style.is_some() {
-                                if let Some(b) =
-                                    seed.as_ref().filter(|b| crate::position::cells(b) == p.a)
+                            let prior = s.pos.as_ref().or(recovery.history.as_ref());
+                            if prior.is_none_or(|old| old.a != p.a) {
+                                s.last_mover = None;
+                            }
+                            let transition = prior.and_then(|old| old.transition(&p.a));
+                            if let Some((before, mv, next)) = transition {
+                                s.last_mover = Some(before.side_to_move());
+                                crate::studio::record(&before, mv, &next);
+                            } else if s.style.is_some() {
+                                if let Some(b) = seed
+                                    .as_ref()
+                                    .filter(|b| prior.is_none() && crate::position::cells(b) == p.a)
                                 {
                                     p.boards = vec![b.clone()]
                                 } else if p.boards.len() == 2 {
@@ -532,8 +542,7 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                                 training: s.training,
                             });
                             clean = Some(frame);
-                            let prior = s.pos.as_ref().or(recovery.history.as_ref());
-                            crate::studio::record(prior, &p);
+
                             if prior.is_none() || p.a == crate::position::cells(&Board::default()) {
                                 s.opening = None
                             }
@@ -882,6 +891,10 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
             "Последний ход?"
         } else if p.boards.len() == 2 {
             "Обе стороны"
+        } else if s.last_mover == Some(Color::White) && b.side_to_move() == Color::Black {
+            "Сходили белые · Ход чёрных"
+        } else if s.last_mover == Some(Color::Black) && b.side_to_move() == Color::White {
+            "Сходили чёрные · Ход белых"
         } else if b.side_to_move() == Color::White {
             "Ход белых"
         } else {

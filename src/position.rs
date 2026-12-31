@@ -146,9 +146,76 @@ pub struct Position {
     pub boards: Vec<Board>,
 }
 impl Position {
+    // A turn inferred from a single frame may be wrong. Only reconsider
+    // it if the complete change matches a legal move, never while in check.
+    fn alternate_turn(&self) -> Option<Board> {
+        let [board] = self.boards.as_slice() else {
+            return None;
+        };
+        let mut other = board.null_move()?;
+        // Changing a hypothesis is not a played move. Discard en passant,
+        // but do not advance either counter.
+        other.set_halfmove_clock(board.halfmove_clock());
+        other.set_fullmove_number(board.fullmove_number());
+        Some(other)
+    }
+
+    pub fn transition(&self, target: &Cells) -> Option<(Board, Move, Board)> {
+        if self.a == *target {
+            return None;
+        }
+        // The destination is newly occupied by the mover, including on
+        // captures, castling, promotion and en passant.
+        let mut mover = None;
+        for (&before, &after) in self.a.iter().zip(target) {
+            if before == after || after == b'.' {
+                continue;
+            }
+            let color = if after.is_ascii_uppercase() {
+                Color::White
+            } else {
+                Color::Black
+            };
+            if mover.is_some_and(|c| c != color) {
+                return None;
+            }
+            mover = Some(color);
+        }
+        let mover = mover?;
+        let b = self
+            .boards
+            .iter()
+            .find(|b| b.side_to_move() == mover)
+            .cloned()
+            .or_else(|| self.alternate_turn())?;
+        let mut result = None;
+        b.generate_moves(|moves| {
+            for m in moves {
+                let mut next = b.clone();
+                next.play_unchecked(m);
+                if cells(&next) == *target {
+                    result = Some((b.clone(), m, next));
+                    return true;
+                }
+            }
+            false
+        });
+        result
+    }
+
+    pub(crate) fn alternate_observation(&self, obs: [i8; 64]) -> Option<Cells> {
+        let b = self.alternate_turn()?;
+        let next = recover_gap(&b, obs, self.flip, 1).ok()??;
+        let mut a = cells(&next);
+        if self.flip {
+            a.reverse();
+        }
+        Some(a)
+    }
+
     pub fn read(raw: Cells, old: Option<&Self>, forced: Option<bool>) -> Option<Self> {
         let mut a = raw;
-        let mut flip = forced.unwrap_or_else(|| {
+        let flip = forced.unwrap_or_else(|| {
             let mut score = 0;
             for (i, &p) in raw.iter().enumerate() {
                 if p != b'.' {
@@ -167,8 +234,27 @@ impl Position {
             if prev.flip {
                 view.reverse()
             }
-            if prev.a == view && forced.is_none_or(|f| f == prev.flip) {
-                return Some(prev.clone());
+            for orientation in [prev.flip, !prev.flip] {
+                if forced.is_some_and(|f| f != orientation) {
+                    continue;
+                }
+                let mut candidate = raw;
+                if orientation {
+                    candidate.reverse();
+                }
+                if prev.a == candidate {
+                    return Some(Self {
+                        flip: orientation,
+                        ..prev.clone()
+                    });
+                }
+                if let Some((_, _, next)) = prev.transition(&candidate) {
+                    return Some(Self {
+                        a: candidate,
+                        flip: orientation,
+                        boards: vec![next],
+                    });
+                }
             }
             if forced.is_none_or(|f| f == prev.flip) {
                 if let Some(b) = follow(&prev.boards, &view).or_else(|| {
@@ -190,9 +276,6 @@ impl Position {
                         flip: prev.flip,
                         boards: vec![b],
                     });
-                }
-                if view.iter().rev().eq(prev.a.iter()) {
-                    flip = !prev.flip;
                 }
             }
         }

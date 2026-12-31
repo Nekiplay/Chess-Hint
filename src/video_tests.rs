@@ -85,6 +85,12 @@ fn video_tracking() {
                 .as_ref()
                 .is_some_and(|p| !p.flip && p.a == cells(&board) && p.boards == [board.clone()])
             {
+                if let Some(old) = &previous {
+                    let (before, played, next) = old.transition(&cells(&board)).expect(&tag);
+                    assert_eq!(played.to_string(), mv, "{tag}");
+                    assert_eq!(before.side_to_move(), !board.side_to_move(), "{tag}");
+                    assert_eq!(next, board, "{tag}");
+                }
                 if style == Marble && i == 23 {
                     before_gap = tracked.clone();
                 }
