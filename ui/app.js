@@ -165,18 +165,46 @@ gradeTip.id = "gradeTip";
 gradeTip.hidden = true;
 document.body.append(gradeTip);
 let pointer;
+function warningArrows(matches) {
+  const layer = $("warningArrows");
+  if (!layer) return;
+  const paths = new Map();
+  for (const { move, level } of matches) {
+    const from = move.slice(0, 2);
+    if (level && (!paths.has(from) || move.endsWith("q")))
+      paths.set(from, { to: move.slice(2, 4), level });
+  }
+  const key = JSON.stringify([...paths]);
+  if (layer.dataset.paths === key) return;
+  layer.dataset.paths = key;
+  $("normalArrows").style.display = paths.size ? "none" : "";
+  const squares = flip ? [...SQUARES].reverse() : SQUARES;
+  let html = "";
+  for (const [from, { to, level }] of paths) {
+    const i = squares.indexOf(from), j = squares.indexOf(to);
+    const dx = (j % 8) - (i % 8), dy = (j >> 3) - (i >> 3);
+    const angle = Math.atan2(dy, dx) * 180 / Math.PI;
+    const end = Math.hypot(dx, dy) - (game.get(to) ? .37 : .18);
+    const path = `M.36 0 H${end} m-.15 -.11 L${end} 0 l-.15 .11`;
+    html += `<g class="grade${level}" transform="translate(${i % 8 + .5} ${(i >> 3) + .5}) rotate(${angle})">
+      <path d="${path}" stroke="#241d19" stroke-width=".15"/>
+      <path d="${path}" stroke="currentColor" stroke-width=".10"/></g>`;
+  }
+  layer.innerHTML = html;
+}
 function showGrades() {
   gradeTip.hidden = true;
-  if (!pointer || !$("guides").checked || !result?.grades) return;
+  if (!pointer || !$("guides").checked || !result?.grades) return warningArrows([]);
   const { x, y } = pointer;
   const square = document.elementFromPoint(x, y)?.dataset.square;
-  if (!square) return;
+  if (!square) return warningArrows([]);
   const labels = en
     ? ["Good move", "Inaccuracy", "Mistake", "Blunder"]
     : ["Хороший ход", "Неточность", "Ошибка", "Зевок"];
   const matches = result.grades.filter(({ move }) =>
     move.slice(2, 4) === square && (!selected || move.startsWith(selected))
   );
+  warningArrows(matches);
   if (!matches.length) return;
   gradeTip.replaceChildren();
   for (const { move, level } of matches) {
@@ -195,6 +223,7 @@ $("board").addEventListener("pointermove", (e) => {
   showGrades();
 });
 function hideGrades() {
+  warningArrows([]);
   pointer = null;
   gradeTip.hidden = true;
 }
@@ -368,9 +397,10 @@ function board() {
     '<svg viewBox="0 0 8 8">' +
     '<defs><mask id="cut"><rect width="8" height="8" fill="white"/>' +
     holes +
-    '</mask></defs><g mask="url(#cut)">' +
+    '</mask></defs><g id="normalArrows"><g mask="url(#cut)">' +
     ($("guides").checked ? arrows : "") +
-    "</g>" + ($("guides").checked ? badges : "") + "</svg>";
+    "</g>" + ($("guides").checked ? badges : "") +
+    '</g><g id="warningArrows" mask="url(#cut)" fill="none" stroke-linecap="round" stroke-linejoin="round"></g></svg>';
   markGrades();
   $("pv").textContent = line;
   $("patterns").textContent = text.join(" · ") || "—";
@@ -426,7 +456,10 @@ function stats() {
     ...phases.map(accuracy),
   ];
   $("numbers").innerHTML = names
-    .map((n, i) => '<div class="split">' + n + "<b>" + values[i] + "</b></div>")
+    .map((name, i) => {
+      const grade = i < 3 ? " grade" + (i + 1) : "";
+      return `<div class="split${grade}">${name}<b>${values[i]}</b></div>`;
+    })
     .join("");
 }
 async function evaluate(r) {

@@ -1101,7 +1101,7 @@ unsafe fn text(dc: HDC, x: i32, y: i32, s: &str, color: u32, size: i32) {
     SelectObject(dc, old);
     DeleteObject(font);
 }
-const GRADE_COLORS: [u32; 4] = [0x94ed86, 0x52dafa, 0x379bff, 0x6565ff];
+const GRADE_COLORS: [u32; 4] = [0x94ed86, 0x56eaff, 0x497aff, 0xab48ff];
 
 fn grade_worker(rx: Receiver<Board>, tx: Sender<(Board, Vec<Grade>)>) {
     let mut engine = None;
@@ -1132,7 +1132,7 @@ fn grade_worker(rx: Receiver<Board>, tx: Sender<(Board, Vec<Grade>)>) {
 unsafe fn paint(
     dc: HDC,
     s: &Scene,
-    hover: Option<Square>,
+    cursor_square: Option<Square>,
     grades: &[Grade],
     w: i32,
     h: i32,
@@ -1210,6 +1210,7 @@ unsafe fn paint(
                 );
             }
         }
+        let hover = cursor_square.filter(|&sq| b.occupied().has(sq));
         if let Some(from) = hover {
             let (moves, captures) = p.targets(from);
             let old_brush = SelectObject(dc, GetStockObject(HOLLOW_BRUSH));
@@ -1234,6 +1235,8 @@ unsafe fn paint(
         } else {
             1
         };
+        let warnings = crate::grades::warnings(grades, cursor_square.filter(|_| !s.help));
+        let preview = !warnings.is_empty();
         let mut badges = Vec::new();
         for hint in &s.hints {
             let moves: Vec<(Move, usize)> = if hint.plan.is_empty() {
@@ -1254,11 +1257,21 @@ unsafe fn paint(
                 .reply
                 .filter(|_| p.boards.len() == 1 && !s.stale)
                 .map(|m| (m, 0));
-            for (mv, rank) in reply_move.into_iter().chain(moves.into_iter().rev()) {
-                let reply = rank == 0;
+            let normal = reply_move
+                .into_iter()
+                .chain(moves.into_iter().rev())
+                .filter(|_| !preview)
+                .map(|(mv, rank)| (mv, rank, None));
+            let highlighted = warnings
+                .iter()
+                .map(|g| (g.mv, 0, Some(GRADE_COLORS[g.level])));
+            for (mv, rank, warning) in normal.chain(highlighted) {
+                let reply = rank == 0 && !preview;
                 let a = center(mv.from);
                 let z = center(mv.to);
-                let color = if s.stale {
+                let color = if let Some(c) = warning {
+                    c
+                } else if s.stale {
                     0x3abaff
                 } else if reply {
                     0xe8ec42
@@ -1269,7 +1282,9 @@ unsafe fn paint(
                 } else {
                     0xffb042
                 };
-                let thickness = if rank == 1 {
+                let thickness = if preview {
+                    (r.n / 85).clamp(4, 14)
+                } else if rank == 1 {
                     (r.n / 60).clamp(5, 18)
                 } else if !reply && mv == hint.mv {
                     (r.n / 118).clamp(3, 9)
@@ -1308,12 +1323,14 @@ unsafe fn paint(
                 let pad = (r.n as f32 * 0.047).min(len * 0.36);
                 let trim = if p.occupied().has(mv.to) || reply {
                     pad
+                } else if preview {
+                    pad * 0.48
                 } else {
                     0.
                 };
                 let a = (a.0 + (unit.0 * pad) as i32, a.1 + (unit.1 * pad) as i32);
                 let z = (z.0 - (unit.0 * trim) as i32, z.1 - (unit.1 * trim) as i32);
-                if !reply {
+                if rank > 0 {
                     let distance = ((z.0 - a.0) as f32).hypot((z.1 - a.1) as f32);
                     let offset = if distance < (size * 2) as f32 {
                         size as f32 * 0.68
@@ -2047,8 +2064,6 @@ pub fn run() {
                         t.left(rating, now),
                     ))
                 });
-                let current = current
-                    .filter(|&sq| d.scene.pos.as_ref().unwrap().boards[0].occupied().has(sq));
                 if repaint || d.dirty || current != hovered || tooltip != tip {
                     tooltip = tip;
                     hovered = current;

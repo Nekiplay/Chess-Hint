@@ -9,6 +9,47 @@ pub struct Grade {
     pub example: bool,
 }
 
+// Promotions can share a path. Draw it once, using the queen promotion
+// when it is a warning, and keep each individual score in the tooltip.
+pub fn warnings(grades: &[Grade], target: Option<cozy_chess::Square>) -> Vec<Grade> {
+    let mut arrows = Vec::<Grade>::new();
+    for &g in grades
+        .iter()
+        .filter(|g| g.level > 0 && Some(g.mv.to) == target)
+    {
+        if let Some(old) = arrows.iter_mut().find(|a| a.mv.from == g.mv.from) {
+            if g.mv.promotion == Some(Piece::Queen) {
+                *old = g;
+            }
+        } else {
+            arrows.push(g);
+        }
+    }
+    arrows
+}
+
+#[test]
+fn hover_only_shows_bad_moves_to_the_target() {
+    let grade = |s: &str, level| Grade {
+        mv: s.parse().unwrap(),
+        level,
+        example: false,
+    };
+    let grades = [
+        grade("b1c3", 2),
+        grade("c2c3", 3),
+        grade("d2c3", 0),
+        grade("e2e4", 1),
+    ];
+    let arrows = warnings(&grades, Some(cozy_chess::Square::C3));
+    assert_eq!(arrows.iter().map(|g| g.level).collect::<Vec<_>>(), [2, 3]);
+    assert!(warnings(&grades, None).is_empty());
+    let promos = [grade("a7a8n", 3), grade("a7a8q", 1)];
+    let arrows = warnings(&promos, Some(cozy_chess::Square::A8));
+    assert_eq!(arrows.len(), 1);
+    assert_eq!(arrows[0].mv, promos[1].mv);
+}
+
 fn level(loss: i32) -> usize {
     match loss {
         ..50 => 0,
