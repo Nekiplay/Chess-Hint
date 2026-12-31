@@ -300,6 +300,28 @@ impl Style {
         a
     }
 
+    // A tall piece can project its head onto the square behind it.
+    // For borderline dark votes require support on both sides of the base.
+    fn dark_base(self, im: &Image, i: usize) -> bool {
+        let outer = if self == Marble { 0.22 } else { 0.27 };
+        let mut hits = [0; 2];
+        let rows = if self == Marble {
+            [0.32, 0.37, 0.42, 0.47]
+        } else {
+            [0.55, 0.60, 0.65, 0.70]
+        };
+        for v in rows {
+            for u in [outer, 0.29] {
+                for (j, x) in [u, 1. - u].into_iter().enumerate() {
+                    let (x, y) =
+                        self.point(im.w, ((i % 8) as f32 + x) / 8., ((i / 8) as f32 + v) / 8.);
+                    hits[j] += i32::from(self.piece(im.at(x, y)) == -1);
+                }
+            }
+        }
+        hits[0] > 0 && hits[1] > 0 && hits.iter().sum::<i32>() >= if self == Marble { 7 } else { 4 }
+    }
+
     fn color_bases(self, im: &Image) -> [i8; 64] {
         let n = im.w;
         if self == Marble {
@@ -329,7 +351,8 @@ impl Style {
                     // A head projecting from the next rank can cover the lower rows.
                     if (white >= 38 || (white >= 25 && upper_white >= 3)) && white > black {
                         return 1;
-                    } else if black >= 33 && black > white {
+                    } else if black >= 33 && black > white && (black >= 54 || self.dark_base(im, i))
+                    {
                         return -1;
                     }
                     0
@@ -1038,6 +1061,9 @@ fn slate_bases(im: &Image) -> [i8; 64] {
             if inner == 0 {
                 return 0;
             }
+        }
+        if (-12..=-9).contains(&votes) && !Slate.dark_base(im, i) {
+            return 0;
         }
         if votes.abs() >= 9 {
             votes.signum() as i8
@@ -1839,6 +1865,10 @@ fn slate_overlapping_heads() {
 #[cfg(test)]
 #[path = "screenshot_tests.rs"]
 mod screenshot_tests;
+
+#[cfg(test)]
+#[path = "video_tests.rs"]
+mod video_tests;
 
 #[test]
 fn marble_pawn_sequences() {
