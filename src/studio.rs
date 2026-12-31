@@ -98,6 +98,17 @@ pub fn start(path: PathBuf) -> std::io::Result<String> {
                 s if method == "POST" && s.starts_with("keys?") && s.len() < 210 => {
                     ("text/plain", change(&s[5..]))
                 }
+                "mouse" => ("text/plain", MOUSE.lock().unwrap().clone()),
+                r if method == "POST" && r.starts_with("mouse?") => {
+                    let value = &r[6..];
+                    let ok = valid_mouse(value) && save_mouse(value).is_ok();
+                    ("text/plain", if ok { "ok" } else { "error" }.into())
+                }
+                "rating" => ("text/plain", rating().to_string()),
+                r if method == "POST" && r.starts_with("rating?") => {
+                    let ok = parse_rating(&r[7..]).is_some_and(|n| save_rating(n).is_ok());
+                    ("text/plain", if ok { "ok" } else { "error" }.into())
+                }
                 "learn" => ("text/plain", learn()),
                 r if method == "POST" && r.starts_with("learn?") => {
                     if let Some(mode) = crate::learn::Mode::from_key(&r[6..]) {
@@ -288,4 +299,81 @@ fn shortcuts() {
         parse_keys(&DEFAULTS.replace("Insert", "Shift+F8")).unwrap()[5],
         (4, 119)
     )
+}
+
+fn parse_rating(s: &str) -> Option<u16> {
+    s.trim().parse().ok().filter(|n| (400..=3000).contains(n))
+}
+static RATING: std::sync::LazyLock<Mutex<u16>> = std::sync::LazyLock::new(|| {
+    Mutex::new(
+        std::fs::read_to_string(root().join("rating.txt"))
+            .ok()
+            .and_then(|s| parse_rating(&s))
+            .unwrap_or(1500),
+    )
+});
+pub fn rating() -> u16 {
+    *RATING.lock().unwrap()
+}
+fn save_rating(n: u16) -> std::io::Result<()> {
+    let mut value = RATING.lock().unwrap();
+    std::fs::create_dir_all(root())?;
+    std::fs::write(root().join("rating.txt"), n.to_string())?;
+    *value = n;
+    Ok(())
+}
+#[test]
+fn rating_limits() {
+    assert_eq!(parse_rating("1500"), Some(1500));
+    for s in ["399", "3001", "1.5", ""] {
+        assert_eq!(parse_rating(s), None);
+    }
+}
+
+fn valid_mouse(value: &str) -> bool {
+    let Some((mode, dpi)) = value.rsplit_once(',') else {
+        return false;
+    };
+    matches!(mode, "click,0" | "click,1" | "drag,0" | "drag,1")
+        && dpi.bytes().all(|c| c.is_ascii_digit())
+        && dpi
+            .parse::<u32>()
+            .is_ok_and(|v| (100..=100000).contains(&v))
+}
+static MOUSE: std::sync::LazyLock<Mutex<String>> = std::sync::LazyLock::new(|| {
+    Mutex::new(
+        std::fs::read_to_string(root().join("mouse.txt"))
+            .ok()
+            .map(|s| {
+                if s.matches(',').count() == 1 {
+                    format!("{s},800")
+                } else {
+                    s
+                }
+            })
+            .filter(|s| valid_mouse(s))
+            .unwrap_or_else(|| "click,0,800".into()),
+    )
+});
+pub fn drag_move() -> bool {
+    MOUSE.lock().unwrap().starts_with("drag,")
+}
+pub fn premove() -> bool {
+    MOUSE.lock().unwrap().split(',').nth(1) == Some("1")
+}
+pub fn mouse_dpi() -> u32 {
+    MOUSE
+        .lock()
+        .unwrap()
+        .rsplit(',')
+        .next()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(800)
+}
+fn save_mouse(value: &str) -> std::io::Result<()> {
+    let mut current = MOUSE.lock().unwrap();
+    std::fs::create_dir_all(root())?;
+    std::fs::write(root().join("mouse.txt"), value)?;
+    *current = value.into();
+    Ok(())
 }

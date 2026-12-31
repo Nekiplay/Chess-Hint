@@ -65,7 +65,7 @@ impl Scene {
         let [hint] = self.hints.as_slice() else {
             return None;
         };
-        let mv = *hint.ranked.first()?;
+        let mut mv = *hint.ranked.first()?;
         if !p.is_learn() && self.mode.exercise().is_none() {
             let [board] = p.boards.as_slice() else {
                 return None;
@@ -73,6 +73,13 @@ impl Scene {
             let legal = cozy_chess::util::parse_uci_move(board, &mv.to_string()).ok()?;
             if board.side_to_move() != hint.side || !board.is_legal(legal) {
                 return None;
+            }
+            let player = if p.flip { Color::Black } else { Color::White };
+            if crate::studio::premove() && hint.side != player {
+                if hint.mv != mv {
+                    return None;
+                }
+                mv = crate::engine::pawn_recapture(board, mv, hint.reply?)?;
             }
         }
         Some(Play {
@@ -102,6 +109,106 @@ fn square_center(
         ((i % 8 * 2 + 1) * r.n / 16, (i / 8 * 2 + 1) * r.n / 16)
     };
     (r.x + dx, r.y + dy)
+}
+
+// Low-level mouse callbacks run on the installing message-loop thread.
+thread_local! {
+    static BOARD_WINDOW: std::cell::Cell<HWND> = const {std::cell::Cell::new(null_mut())};
+    static MOUSE5_HELD: std::cell::Cell<bool> = const {std::cell::Cell::new(false)};
+}
+const PLAY_MOUSE5: u32 = WM_APP + 5;
+unsafe extern "system" fn mouse_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if code >= 0
+        && matches!(w as u32, WM_XBUTTONDOWN | WM_XBUTTONUP)
+        && (*(l as *const MSLLHOOKSTRUCT)).mouseData >> 16 == XBUTTON2 as u32
+    {
+        if w as u32 == WM_XBUTTONUP {
+            if MOUSE5_HELD.replace(false) {
+                return 1;
+            }
+        } else if MOUSE5_HELD.get() {
+            return 1;
+        } else {
+            let host = BOARD_WINDOW.get();
+            if !host.is_null()
+                && GetForegroundWindow() == host
+                && PostMessageW(null_mut(), PLAY_MOUSE5, host as usize, 0) != 0
+            {
+                MOUSE5_HELD.set(true);
+                return 1;
+            }
+        }
+    }
+    CallNextHookEx(null_mut(), code, w, l)
+}
+
+struct HeldButton(bool);
+impl Drop for HeldButton {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe {
+                let mut up: INPUT = zeroed();
+                up.r#type = INPUT_MOUSE;
+                up.Anonymous.mi.dwFlags = MOUSEEVENTF_LEFTUP;
+                SendInput(1, &up, size_of::<INPUT>() as i32);
+            }
+        }
+    }
+}
+
+unsafe fn glide_to(
+    host: HWND,
+    target: crate::motion::Point,
+    previous: Option<crate::motion::Point>,
+    dragging: bool,
+) -> bool {
+    let mut pt: POINT = zeroed();
+    if GetCursorPos(&mut pt) == 0 {
+        return false;
+    }
+    let mut last = (pt.x, pt.y);
+    if previous.is_some_and(|p| p != last) {
+        return false;
+    }
+    let mut path = crate::motion::Glide::new(last, target);
+    let mut speed = 10u32;
+    if SystemParametersInfoW(SPI_GETMOUSESPEED, 0, (&mut speed as *mut u32).cast(), 0) == 0
+        || !(1..=20).contains(&speed)
+    {
+        speed = 10;
+    }
+    let monitor = MonitorFromPoint(
+        POINT {
+            x: target.0,
+            y: target.1,
+        },
+        MONITOR_DEFAULTTONEAREST,
+    );
+    let (mut dx, mut dy) = (96, 96);
+    if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) != 0 || dx == 0 {
+        dx = 96;
+    }
+    path.tune(crate::studio::mouse_dpi(), speed, dx);
+    let start = Instant::now();
+    loop {
+        if GetForegroundWindow() != host
+            || (GetAsyncKeyState(VK_LBUTTON as i32) < 0) != dragging
+            || GetAsyncKeyState(VK_ESCAPE as i32) < 0
+            || GetCursorPos(&mut pt) == 0
+            || (pt.x, pt.y) != last
+        {
+            return false;
+        }
+        let ms = start.elapsed().as_millis() as u64;
+        last = path.at(ms);
+        if SetCursorPos(last.0, last.1) == 0 {
+            return false;
+        }
+        if ms >= path.millis {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(7));
+    }
 }
 
 fn play_once(s: &Scene, req: &Play, host: HWND) -> bool {
@@ -136,7 +243,12 @@ fn play_once(s: &Scene, req: &Play, host: HWND) -> bool {
     if view != p.a {
         return false;
     }
-    let points = [req.mv.from, req.mv.to].map(|sq| square_center(r, s.style, p.flip, sq));
+    let [Some(from), Some(to)] =
+        [req.mv.from, req.mv.to].map(|sq| crate::motion::click_point(r, s.style, p.flip, sq))
+    else {
+        return false;
+    };
+    let points = [from, to];
     unsafe {
         let focused = |(x, y)| {
             GetForegroundWindow() == host
@@ -145,16 +257,25 @@ fn play_once(s: &Scene, req: &Play, host: HWND) -> bool {
         if !points.iter().copied().all(focused) {
             return false;
         }
+        let drag = crate::studio::drag_move();
+        let mut held = HeldButton(false);
+        let mut previous = None;
         for (x, y) in points {
+            let dragging = held.0;
             if !focused((x, y))
-                || GetAsyncKeyState(VK_LBUTTON as i32) < 0
-                || SetCursorPos(x, y) == 0
+                || (GetAsyncKeyState(VK_LBUTTON as i32) < 0) != dragging
+                || !glide_to(host, (x, y), previous, dragging)
             {
                 return false;
             }
             thread::sleep(Duration::from_millis(15));
             let mut cursor: POINT = zeroed();
-            if !focused((x, y)) || GetCursorPos(&mut cursor) == 0 || cursor.x != x || cursor.y != y
+            if !focused((x, y))
+                || (GetAsyncKeyState(VK_LBUTTON as i32) < 0) != dragging
+                || GetAsyncKeyState(VK_ESCAPE as i32) < 0
+                || GetCursorPos(&mut cursor) == 0
+                || cursor.x != x
+                || cursor.y != y
             {
                 return false;
             }
@@ -164,9 +285,25 @@ fn play_once(s: &Scene, req: &Play, host: HWND) -> bool {
                 input.Anonymous.mi.dwFlags = flags;
                 input
             });
-            if SendInput(2, clicks.as_ptr(), size_of::<INPUT>() as i32) != 2 {
+            let events = if !drag {
+                &clicks[..]
+            } else if dragging {
+                &clicks[1..]
+            } else {
+                &clicks[..1]
+            };
+            let sent = SendInput(
+                events.len() as u32,
+                events.as_ptr(),
+                size_of::<INPUT>() as i32,
+            ) as usize;
+            if sent > 0 {
+                held.0 = events[sent - 1].Anonymous.mi.dwFlags == MOUSEEVENTF_LEFTDOWN;
+            }
+            if sent != events.len() {
                 return false;
             }
+            previous = Some((x, y));
             thread::sleep(Duration::from_millis(35));
         }
     }
@@ -1438,7 +1575,7 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
             ("Insert", "Открыть Studio"),
             ("Ctrl+Alt+G", "Закрыть панель"),
             ("Ctrl+Alt+Q", "Выйти из программы"),
-            ("PageUp", "Сыграть лучший ход"),
+            ("PageUp / M5", "Сыграть лучший ход"),
         ]
         .iter()
         .enumerate()
@@ -1658,7 +1795,14 @@ pub fn run() {
         let mut msg: MSG = zeroed();
         let mut first = true;
         let mut hovered = None;
+        let mut timer: Option<crate::engine::ThinkTimer> = None;
+        let mut tooltip = None;
         let mut displayed = Scene::default();
+        let mut premove = crate::studio::premove();
+        let hook = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), inst, 0);
+        if hook.is_null() {
+            report("MOUSE5 unavailable");
+        }
         'main: loop {
             if let Some((new, tx)) = crate::studio::REQUEST.lock().unwrap().take() {
                 let _ = tx.send(update_keys(hwnd, &mut shortcuts, new));
@@ -1667,6 +1811,14 @@ pub fn run() {
             while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
                 if msg.message == WM_QUIT {
                     break 'main;
+                }
+                if msg.message == PLAY_MOUSE5 {
+                    if GetForegroundWindow() as usize == msg.wParam {
+                        if let Some(req) = displayed.play_request() {
+                            let _ = tx.send(Action::Play(req));
+                        }
+                    }
+                    continue;
                 }
                 if msg.message == WM_HOTKEY {
                     let action = match msg.wParam {
@@ -1724,7 +1876,27 @@ pub fn run() {
             let cursor_ok = GetCursorPos(&mut cursor) != 0;
             let next = {
                 let mut d = shared.lock().unwrap();
-                // Only redraw on a square transition, independent of engine jobs.
+                let enabled = crate::studio::premove();
+                if enabled != premove {
+                    premove = enabled;
+                    d.dirty = true;
+                }
+                let scene = &d.scene;
+                let board = scene.pos.as_ref().and_then(|p| match p.boards.as_slice() {
+                    [b] if !p.is_learn() && scene.mode == crate::learn::Mode::Off => Some(b),
+                    _ => None,
+                });
+                let now = Instant::now();
+                if d.dirty && !scene.stale {
+                    if !board.is_some_and(|b| timer.as_ref().is_some_and(|t| t.matches(b))) {
+                        timer = None;
+                    }
+                    if timer.is_none() {
+                        if let (Some(b), [hint]) = (board, scene.hints.as_slice()) {
+                            timer = crate::engine::ThinkTimer::start(b, hint, now);
+                        }
+                    }
+                }
                 let current = d.scene.pos.as_ref().and_then(|p| {
                     if !cursor_ok || d.scene.stale {
                         return None;
@@ -1733,22 +1905,57 @@ pub fn run() {
                         Some(t) => t.square(d.scene.area, cursor.x, cursor.y, p.flip),
                         None => d.scene.area.square(cursor.x, cursor.y, p.flip),
                     }
-                    .filter(|&sq| p.boards[0].occupied().has(sq))
                 });
-                if d.dirty || current != hovered {
+                let tip = timer.as_ref().and_then(|t| {
+                    if current.is_none()
+                        || scene.help
+                        || scene.hints.is_empty()
+                        || !t.matches(board?)
+                    {
+                        return None;
+                    }
+                    let rating = crate::studio::rating();
+                    Some((
+                        (cursor.x - ox).clamp(0, (w - 156).max(0)),
+                        (cursor.y - oy + 24).min(h - 26),
+                        rating,
+                        t.left(rating, now),
+                    ))
+                });
+                let current = current
+                    .filter(|&sq| d.scene.pos.as_ref().unwrap().boards[0].occupied().has(sq));
+                if d.dirty || current != hovered || tooltip != tip {
+                    tooltip = tip;
                     hovered = current;
-                    d.dirty = false;
-                    Some(d.scene.clone())
+                    let changed = std::mem::take(&mut d.dirty);
+                    Some((d.scene.clone(), changed))
                 } else {
                     None
                 }
             };
-            if let Some(scene) = next {
+            if let Some((scene, changed)) = next {
                 if !verified(hwnd, private_mode()) {
                     report("Windows capture exclusion unavailable");
                     break;
                 }
                 paint(mem, &scene, hovered, w, h, ox, oy);
+                if let Some((x, y, rating, left)) = tooltip {
+                    text(
+                        mem,
+                        x,
+                        y,
+                        &format!(" {rating} ≈ 0:{left:02} "),
+                        0xffffff,
+                        18,
+                    );
+                }
+                if changed {
+                    BOARD_WINDOW.set(if scene.play_request().is_some() {
+                        owner(scene.area, scene.style)
+                    } else {
+                        null_mut()
+                    });
+                }
                 displayed = scene;
 
                 if first {
@@ -1759,6 +1966,9 @@ pub fn run() {
                 UpdateWindow(hwnd);
             }
             MsgWaitForMultipleObjects(0, null(), 0, 12, QS_ALLINPUT);
+        }
+        if !hook.is_null() {
+            UnhookWindowsHookEx(hook);
         }
         ShowWindow(hwnd, SW_HIDE);
 
@@ -1792,6 +2002,7 @@ mod tests {
                 ranked: vec![mv],
                 reply: None,
                 score: None,
+                gap_cp: None,
                 depth: None,
                 plan: vec![],
             }],

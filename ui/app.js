@@ -37,6 +37,12 @@ function labels() {
     branch: tr("Проверить вариант", "Explore line"),
     moves: tr("Запись ходов", "Moves"),
     stats: tr("Статистика", "Statistics"),
+    dpiLabel: tr("DPI мыши", "Mouse DPI"),
+    mouseLabel: tr("Способ хода", "Move input"),
+    mouseClicks: tr("Два клика", "Two clicks"),
+    mouseDrag: tr("Перетаскивание", "Drag and drop"),
+    premoveLabel: tr("Премув при взятии нашей пешки", "Premove pawn recaptures"),
+    ratingLabel: tr("Рейтинг для таймера (10+0)", "Timer rating (10+0)"),
     settings: tr("Настройки", "Settings"),
     shortcuts: tr("Клавиши тренажёра", "Trainer shortcuts"),
     gear: tr("⚙ Настройки", "⚙ Settings"),
@@ -488,6 +494,53 @@ $("guides").onchange = () => {
   localStorage.guides = $("guides").checked ? "on" : "off";
   board();
 };
+const mouseMode = $("mouseMode"), premove = $("premove");
+const mouseDpi = $("mouseDpi");
+let savedMouse = "click,0,800";
+let savingMouse = false;
+async function syncMouse(save = false) {
+  if (savingMouse || (save && !mouseDpi.reportValidity())) return;
+  savingMouse = mouseDpi.disabled = mouseMode.disabled = premove.disabled = true;
+  $("mouseStatus").textContent = "";
+  const value = mouseMode.value + "," + Number(premove.checked) + "," + mouseDpi.valueAsNumber;
+  try {
+    const response = save
+      ? await fetch("mouse?" + value, { method: "POST" })
+      : await fetch("mouse", { cache: "no-store" });
+    const result = (await response.text()).trim();
+    if (!response.ok || (save ? result !== "ok" : !/^(click|drag),[01],[0-9]+$/.test(result))) throw new Error();
+    savedMouse = save ? value : result;
+  } catch {
+    $("mouseStatus").textContent = tr("Ошибка настроек мыши", "Mouse settings error");
+  } finally {
+    mouseMode.value = savedMouse.split(",")[0];
+    premove.checked = savedMouse.split(",")[1] === "1";
+    mouseDpi.value = savedMouse.split(",")[2];
+    savingMouse = mouseDpi.disabled = mouseMode.disabled = premove.disabled = false;
+  }
+}
+mouseDpi.onchange = mouseMode.onchange = premove.onchange = () => syncMouse(true);
+const rating = $("rating");
+let savedRating = 1500;
+async function syncRating(save = false) {
+  if (save && !rating.reportValidity()) return;
+  rating.disabled = true;
+  $("ratingStatus").textContent = "";
+  try {
+    const response = save
+      ? await fetch("rating?" + rating.valueAsNumber, { method: "POST" })
+      : await fetch("rating", { cache: "no-store" });
+    const result = (await response.text()).trim();
+    if (!response.ok || (save && result !== "ok")) throw new Error();
+    savedRating = save ? rating.valueAsNumber : Number(result);
+  } catch {
+    $("ratingStatus").textContent = tr("Ошибка обновления рейтинга", "Could not update rating");
+  } finally {
+    rating.value = savedRating;
+    rating.disabled = false;
+  }
+}
+rating.onchange = () => syncRating(true);
 const learnMode = $("learnMode");
 let savedMode = "off";
 let savingMode = false;
@@ -709,6 +762,8 @@ fetch("keys")
   });
 $("gear").onclick = () => {
   syncMode();
+  syncRating();
+  syncMouse();
   globalEditor();
   $("prefs").showModal();
 };
