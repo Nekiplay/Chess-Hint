@@ -5,6 +5,44 @@ use crate::{
 };
 use cozy_chess::{Board, Color, Move, Piece, Square};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    Off,
+    Capture,
+    Defense,
+    Battle,
+    Check,
+    OutOfCheck,
+    Mate,
+}
+
+impl Mode {
+    pub fn key(self) -> &'static str {
+        match self {
+            Mode::Off => "off",
+            Mode::Capture => "capture",
+            Mode::Defense => "defense",
+            Mode::Battle => "battle",
+            Mode::Check => "check",
+            Mode::OutOfCheck => "outofcheck",
+            Mode::Mate => "mate",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Some(match key {
+            "off" => Mode::Off,
+            "capture" => Mode::Capture,
+            "defense" => Mode::Defense,
+            "battle" => Mode::Battle,
+            "check" => Mode::Check,
+            "outofcheck" => Mode::OutOfCheck,
+            "mate" => Mode::Mate,
+            _ => return None,
+        })
+    }
+}
 fn piece(c: u8) -> Option<(Color, Piece)> {
     let white = c.is_ascii_uppercase();
     let role = match c.to_ascii_lowercase() {
@@ -50,6 +88,81 @@ pub fn is_enemy(c: u8, side: Color) -> bool {
     piece(c).is_some_and(|(col, _)| col != side) || (c == b'*' && side == Color::White)
 }
 
+fn capturable(c: u8, side: Color) -> bool {
+    is_enemy(c, side) && piece(c).is_none_or(|(_, role)| role != Piece::King)
+}
+
+fn has_king(a: &Cells, side: Color) -> bool {
+    a.contains(&if side == Color::White { b'K' } else { b'k' })
+}
+
+fn find_king(a: &Cells, side: Color) -> Option<usize> {
+    let king = if side == Color::White { b'K' } else { b'k' };
+    a.iter().position(|&c| c == king)
+}
+
+fn clear_line(a: &Cells, from: usize, to: usize, di: i32, dj: i32) -> bool {
+    let (mut i, mut j) = ((from / 8) as i32, (from % 8) as i32);
+    loop {
+        i += di;
+        j += dj;
+        if !(0..8).contains(&i) || !(0..8).contains(&j) {
+            return false;
+        }
+        let sq = (i * 8 + j) as usize;
+        if sq == to {
+            return true;
+        }
+        if a[sq] != b'.' {
+            return false;
+        }
+    }
+}
+
+fn attacked(a: &Cells, target: usize, by: Color) -> bool {
+    let (ti, tj) = ((target / 8) as i32, (target % 8) as i32);
+    for (sq, &c) in a.iter().enumerate() {
+        let Some((color, role)) = piece(c) else {
+            continue;
+        };
+        if color != by {
+            continue;
+        }
+        let (si, sj) = ((sq / 8) as i32, (sq % 8) as i32);
+        let (di, dj) = (ti - si, tj - sj);
+        let hit = match role {
+            Piece::Pawn => {
+                let dir = if by == Color::White { -1 } else { 1 };
+                di == dir && dj.abs() == 1
+            }
+            Piece::Knight => (di.abs() == 1 && dj.abs() == 2) || (di.abs() == 2 && dj.abs() == 1),
+            Piece::King => di.abs() <= 1 && dj.abs() <= 1 && (di != 0 || dj != 0),
+            Piece::Bishop => {
+                di.abs() == dj.abs()
+                    && di != 0
+                    && clear_line(a, sq, target, di.signum(), dj.signum())
+            }
+            Piece::Rook => {
+                (di == 0 || dj == 0)
+                    && (di != 0 || dj != 0)
+                    && clear_line(a, sq, target, di.signum(), dj.signum())
+            }
+            Piece::Queen => {
+                let straight = (di == 0 || dj == 0) && (di != 0 || dj != 0);
+                let diagonal = di.abs() == dj.abs() && di != 0;
+                (straight || diagonal) && clear_line(a, sq, target, di.signum(), dj.signum())
+            }
+        };
+        if hit {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn in_check(a: &Cells, side: Color) -> bool {
+    find_king(a, side).is_some_and(|king| attacked(a, king, !side))
+}
 #[derive(Clone, Debug)]
 pub struct Generated {
     pub mv: Move,
@@ -123,7 +236,7 @@ fn line_moves(a: &Cells, out: &mut Vec<Generated>, from: usize, side: Color) {
             if c == b'.' {
                 push_move(a, out, from, to, None, false, false);
             } else {
-                if is_enemy(c, side) {
+                if capturable(c, side) {
                     push_move(a, out, from, to, None, true, c == b'*');
                 }
                 break;
@@ -148,6 +261,7 @@ fn promotions(row: usize, promo_row: usize) -> &'static [Option<Piece>] {
 }
 
 fn moves_from(a: &Cells, side: Color, only: Option<usize>, out: &mut Vec<Generated>) {
+    let start = out.len();
     for from in 0..64 {
         if only.is_some_and(|o| o != from) {
             continue;
@@ -186,7 +300,7 @@ fn moves_from(a: &Cells, side: Color, only: Option<usize>, out: &mut Vec<Generat
                     }
                     let to = (ni * 8 + nj) as usize;
                     let target = a[to];
-                    if is_enemy(target, side) {
+                    if capturable(target, side) {
                         for &p in promotions(ni as usize, promo_row) {
                             push_move(a, out, from, to, p, true, target == b'*');
                         }
@@ -210,7 +324,7 @@ fn moves_from(a: &Cells, side: Color, only: Option<usize>, out: &mut Vec<Generat
                     }
                     let to = (ni * 8 + nj) as usize;
                     let target = a[to];
-                    if target == b'.' || is_enemy(target, side) {
+                    if target == b'.' || capturable(target, side) {
                         push_move(a, out, from, to, None, target != b'.', target == b'*');
                     }
                 }
@@ -227,13 +341,25 @@ fn moves_from(a: &Cells, side: Color, only: Option<usize>, out: &mut Vec<Generat
                         }
                         let to = (ni * 8 + nj) as usize;
                         let target = a[to];
-                        if target == b'.' || is_enemy(target, side) {
+                        if target == b'.' || capturable(target, side) {
                             push_move(a, out, from, to, None, target != b'.', target == b'*');
                         }
                     }
                 }
             }
             Piece::Bishop | Piece::Rook | Piece::Queen => line_moves(a, out, from, side),
+        }
+    }
+    if has_king(a, side) {
+        let mut i = start;
+        while i < out.len() {
+            let legal = find_king(&out[i].next, side)
+                .is_some_and(|king| !attacked(&out[i].next, king, !side));
+            if legal {
+                i += 1;
+            } else {
+                out.remove(i);
+            }
         }
     }
 }
@@ -622,6 +748,172 @@ fn capture_plan(a: &Cells, side: Color) -> Option<Vec<Move>> {
     }
     None
 }
+fn plan_hint(plan: Vec<Move>) -> Vec<Hint> {
+    let Some(&mv) = plan.first() else {
+        return Vec::new();
+    };
+    vec![Hint {
+        side: Color::White,
+        mv,
+        ranked: vec![mv],
+        reply: None,
+        score: None,
+        plan,
+    }]
+}
+
+fn ranked_hint(mut moves: Vec<Move>) -> Vec<Hint> {
+    let mut unique = Vec::new();
+    for mv in moves.drain(..) {
+        if !unique.contains(&mv) {
+            unique.push(mv);
+        }
+    }
+    unique.truncate(4);
+    let Some(&mv) = unique.first() else {
+        return Vec::new();
+    };
+    vec![Hint {
+        side: Color::White,
+        mv,
+        ranked: unique,
+        reply: None,
+        score: None,
+        plan: Vec::new(),
+    }]
+}
+
+fn check_plan(a: &Cells) -> Option<Vec<Move>> {
+    use std::collections::{HashSet, VecDeque};
+    if !has_king(a, Color::Black) {
+        return None;
+    }
+    let mut root = Vec::new();
+    moves_from(a, Color::White, None, &mut root);
+    let checks: Vec<Move> = root
+        .iter()
+        .filter(|m| in_check(&m.next, Color::Black))
+        .map(|m| m.mv)
+        .collect();
+    if let Some(&mv) = checks.first() {
+        return Some(vec![mv]);
+    }
+    let mut nodes: Vec<(Cells, Option<usize>, Option<Move>, usize)> = vec![(*a, None, None, 0)];
+    let mut seen: HashSet<Cells> = HashSet::new();
+    seen.insert(*a);
+    let mut queue = VecDeque::new();
+    queue.push_back(0);
+    while let Some(idx) = queue.pop_front() {
+        let (cells, _, _, depth) = nodes[idx];
+        if depth >= 2 {
+            continue;
+        }
+        let mut moves = Vec::new();
+        moves_from(&cells, Color::White, None, &mut moves);
+        for m in moves {
+            if !seen.insert(m.next) {
+                continue;
+            }
+            let next_idx = nodes.len();
+            nodes.push((m.next, Some(idx), Some(m.mv), depth + 1));
+            if in_check(&m.next, Color::Black) {
+                let mut plan = Vec::new();
+                let mut cur = Some(next_idx);
+                while let Some(i) = cur {
+                    if let Some(mv) = nodes[i].2 {
+                        plan.push(mv);
+                    }
+                    cur = nodes[i].1;
+                }
+                plan.reverse();
+                return Some(plan);
+            }
+            queue.push_back(next_idx);
+            if nodes.len() >= 200_000 {
+                return None;
+            }
+        }
+    }
+    None
+}
+
+fn defense_hints(a: &Cells) -> Vec<Hint> {
+    let mut moves = Vec::new();
+    moves_from(a, Color::White, None, &mut moves);
+    let safe: Vec<Generated> = moves
+        .iter()
+        .filter(|m| safe_after(&m.next, Color::White))
+        .cloned()
+        .collect();
+    let mut pool = if safe.is_empty() { moves } else { safe };
+    let depth = if pool.len() > 24 { 2 } else { 3 };
+    pool.sort_by_key(|m| -search(&m.next, Color::Black, depth - 1, i32::MIN, i32::MAX));
+    ranked_hint(pool.into_iter().map(|m| m.mv).collect())
+}
+
+fn out_of_check_hints(a: &Cells) -> Vec<Hint> {
+    let mut moves = Vec::new();
+    moves_from(a, Color::White, None, &mut moves);
+    moves.sort_by_key(|m| -i32::from(m.capture));
+    ranked_hint(moves.into_iter().map(|m| m.mv).collect())
+}
+
+fn mate_hints(a: &Cells) -> Vec<Hint> {
+    if !has_king(a, Color::Black) {
+        return Vec::new();
+    }
+    let mut moves = Vec::new();
+    moves_from(a, Color::White, None, &mut moves);
+    let mates: Vec<Move> = moves
+        .into_iter()
+        .filter(|m| {
+            if !in_check(&m.next, Color::Black) {
+                return false;
+            }
+            let mut replies = Vec::new();
+            moves_from(&m.next, Color::Black, None, &mut replies);
+            replies.is_empty()
+        })
+        .map(|m| m.mv)
+        .collect();
+    ranked_hint(mates)
+}
+
+pub fn suggestions_mode(a: &Cells, boards: &[Board], mode: Mode) -> Vec<Hint> {
+    if mode == Mode::Off {
+        return Vec::new();
+    }
+    let stars = a.contains(&b'*');
+    let wk = has_king(a, Color::White);
+    let bk = has_king(a, Color::Black);
+    let enemy = a.iter().any(|&c| is_enemy(c, Color::White));
+    if stars {
+        return suggestions_with(a, boards, false);
+    }
+    if !wk && !bk && enemy {
+        return match mode {
+            Mode::Capture | Mode::Battle => {
+                capture_plan(a, Color::White).map(plan_hint).unwrap_or_default()
+            }
+            _ => Vec::new(),
+        };
+    }
+    if wk && !bk {
+        return match mode {
+            Mode::Defense => defense_hints(a),
+            Mode::OutOfCheck if in_check(a, Color::White) => out_of_check_hints(a),
+            _ => Vec::new(),
+        };
+    }
+    if !wk && bk {
+        return match mode {
+            Mode::Check => check_plan(a).map(plan_hint).unwrap_or_default(),
+            Mode::Mate => mate_hints(a),
+            _ => Vec::new(),
+        };
+    }
+    suggestions_with(a, boards, false)
+}
 
 #[cfg(test)]
 pub fn suggestions(a: &Cells, boards: &[Board]) -> Vec<Hint> {
@@ -938,6 +1230,30 @@ mod tests {
                 "white hint must defend all pieces"
             );
             assert!(hints.iter().any(|h| h.side == Color::Black));
+        }
+    }
+
+    #[test]
+    fn out_of_check_level_seven_only_shows_legal_evasion() {
+        let canonical = from_placement("8/6b1/8/8/q4P2/2KN4/3P4/8");
+        assert!(in_check(&canonical, Color::White));
+        for flip in [false, true] {
+            let mut raw = canonical;
+            if flip {
+                raw.reverse();
+            }
+            let p = Position::read(raw, None, Some(flip)).unwrap();
+            let legal = moves(&p.a, Color::White);
+            assert!(!legal.is_empty());
+            let hints = suggestions(&p.a, &p.boards);
+            let white = hints.iter().find(|h| h.side == Color::White).unwrap();
+            assert!(in_check(&p.a, Color::White));
+            assert!(legal.iter().all(|m| {
+                find_king(&m.next, Color::White)
+                    .is_some_and(|k| !attacked(&m.next, k, Color::Black))
+            }));
+            assert!(legal.iter().any(|m| m.mv == white.mv));
+            assert_eq!(white.mv.to_string(), "d3e5");
         }
     }
 

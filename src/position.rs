@@ -246,6 +246,15 @@ impl Position {
     }
 
     pub fn read(raw: Cells, old: Option<&Self>, forced: Option<bool>) -> Option<Self> {
+        Self::read_with(raw, old, forced, true)
+    }
+
+    pub fn read_with(
+        raw: Cells,
+        old: Option<&Self>,
+        forced: Option<bool>,
+        learn: bool,
+    ) -> Option<Self> {
         let mut a = raw;
         let flip = forced.unwrap_or_else(|| {
             let mut score = 0;
@@ -261,7 +270,7 @@ impl Position {
                 score < 0
             }
         });
-        if crate::learn::is_learn(&raw) {
+        if learn && crate::learn::is_learn(&raw) {
             if let Some(prev) = old.filter(|p| p.is_learn()) {
                 for orientation in [prev.flip, !prev.flip] {
                     if forced.is_some_and(|f| f != orientation) {

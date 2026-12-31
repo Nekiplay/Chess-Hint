@@ -32,7 +32,7 @@ struct Scene {
     opening: Option<&'static str>,
     stale: bool,
     training: bool,
-    capture: bool,
+    mode: crate::learn::Mode,
     status: String,
     help: bool,
 }
@@ -58,7 +58,7 @@ struct Job {
     key: Option<u64>,
     boards: Vec<Board>,
     training: bool,
-    capture: bool,
+    mode: crate::learn::Mode,
     learn: Option<crate::position::Cells>,
 }
 fn engine_path() -> Option<PathBuf> {
@@ -87,10 +87,10 @@ fn worker(rx: Receiver<Job>, tx: Sender<(u64, Result<Vec<Hint>, String>)>) {
             if let Some(key) = job.key {
                 let _ = tx.send((
                     key,
-                    Ok(crate::learn::suggestions_with(
+                    Ok(crate::learn::suggestions_mode(
                         &learn,
                         &job.boards,
-                        job.capture,
+                        job.mode,
                     )),
                 ));
             }
@@ -209,7 +209,7 @@ fn track(shared: Shared, commands: Receiver<Action>) {
     let (results, answers) = channel();
     thread::spawn(move || worker(rx, results));
 
-    crate::studio::init_capture();
+    crate::studio::init_learn();
     let mut s = Scene {
         training: false,
         status: "Поиск доски…".into(),
@@ -234,12 +234,21 @@ fn track(shared: Shared, commands: Receiver<Action>) {
     let mut clean: Option<Image> = None;
     loop {
         let now = Instant::now();
-        let current_capture = crate::studio::capture_mode();
-        if s.capture != current_capture {
-            s.capture = current_capture;
+        let current_mode = crate::studio::learn_mode();
+        if s.mode != current_mode {
+            s.mode = current_mode;
+            s.pos = None;
+            s.hints.clear();
+            s.status = "Поиск доски…".into();
+            previous = None;
+            recovery = Recovery::default();
+            clean = None;
+            force = None;
+            scan = now;
             refresh = true;
             key += 1;
             ready = None;
+            publish(&shared, &s);
         }
         for cmd in commands.try_iter() {
             match cmd {
@@ -523,7 +532,7 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                                     key: None,
                                     boards: vec![next],
                                     training: s.training,
-                                    capture: s.capture,
+                                    mode: s.mode,
                                     learn: old.is_learn().then(|| view),
                                 });
                             }
@@ -546,7 +555,12 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                                 publish(&shared, &s)
                             }
                         } else if let Some(mut p) =
-                            Position::read(raw, s.pos.as_ref().or(recovery.history.as_ref()), force)
+                            Position::read_with(
+                                raw,
+                                s.pos.as_ref().or(recovery.history.as_ref()),
+                                force,
+                                s.mode != crate::learn::Mode::Off,
+                            )
                         {
                             let prior = s.pos.as_ref().or(recovery.history.as_ref());
                             if prior.is_none_or(|old| old.a != p.a) {
@@ -601,7 +615,7 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                                 key: Some(key),
                                 boards: p.boards.clone(),
                                 training: s.training,
-                                capture: s.capture,
+                                mode: s.mode,
                                 learn: p.is_learn().then(|| p.a),
                             });
                             clean = Some(frame);
@@ -802,7 +816,7 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
             }
             SelectObject(dc, old_brush);
         }
-        let limit = if p.boards.len() == 1 { 4 } else { 1 };
+        let limit = if p.boards.len() == 1 || p.is_learn() { 4 } else { 1 };
         let mut badges = Vec::new();
         for hint in &s.hints {
             let moves: Vec<(Move, usize)> = if hint.plan.is_empty() {
@@ -965,10 +979,26 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
         }
         let status = if s.stale {
             "Последний ход?"
-        } else if s.capture && s.hints.iter().any(|h| !h.plan.is_empty()) {
-            "Сбор фигур без потерь"
-        } else if p.is_learn() && crate::learn::needs_defense(&p.a) {
+        } else if p.is_learn()
+            && s.mode == crate::learn::Mode::OutOfCheck
+            && crate::learn::in_check(&p.a, Color::White)
+        {
+            "Выход из шаха"
+        } else if p.is_learn() && p.a.contains(&b'*') {
+            "Сбор звёзд"
+        } else if p.is_learn() && s.mode == crate::learn::Mode::Defense {
             "Защита"
+        } else if p.is_learn() && s.mode == crate::learn::Mode::Check {
+            "Шах"
+        } else if p.is_learn() && s.mode == crate::learn::Mode::Mate {
+            "Мат"
+        } else if p.is_learn()
+            && matches!(
+                s.mode,
+                crate::learn::Mode::Capture | crate::learn::Mode::Battle
+            )
+        {
+            "Сбор фигур без потерь"
         } else if p.boards.len() == 2 {
             "Обе стороны"
         } else if s.last_mover == Some(Color::White) && b.side_to_move() == Color::Black {
@@ -1008,7 +1038,7 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
                     }
                     continue;
                 }
-                if p.boards.len() > 1 {
+                if p.boards.len() > 1 && !p.is_learn() {
                     let side = if hint.side == Color::White {
                         "Белые"
                     } else {

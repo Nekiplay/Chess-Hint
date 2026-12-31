@@ -45,7 +45,14 @@ function labels() {
     choose: tr("Ваш цвет", "Play as"),
     theme: tr("Тема доски", "Board theme"),
     show: tr("Подсказки на доске", "Show hints"),
-    captureLabel: tr("Сбор фигур без потерь", "Show safe capture plan"),
+    learnLabel: tr("Режим обучения", "Learning mode"),
+    learnOff: tr("Выкл", "Off"),
+    learnCapture: tr("Взятие", "Capture"),
+    learnDefense: tr("Защита", "Defense"),
+    learnBattle: tr("Сражение", "Battle"),
+    learnCheck: tr("Шах", "Check"),
+    learnOutOfCheck: tr("Выход из шаха", "Out of check"),
+    learnMate: tr("Мат", "Mate"),
     tip: tr(
       "Нажмите поле и введите сочетание клавиш. Изменения сохраняются автоматически.",
       "Select a field and press a shortcut. Preferences are saved automatically.",
@@ -472,12 +479,12 @@ $("guides").onchange = () => {
   localStorage.guides = $("guides").checked ? "on" : "off";
   board();
 };
-fetch("capture")
+fetch("learn")
   .then((r) => r.text())
-  .then((s) => ($("captureMode").checked = s.trim() === "on"))
+  .then((s) => ($("learnMode").value = s.trim() || "off"))
   .catch(() => {});
-$("captureMode").onchange = () => {
-  fetch("capture?" + ($("captureMode").checked ? "on" : "off"), {
+$("learnMode").onchange = () => {
+  fetch("learn?" + $("learnMode").value, {
     method: "POST",
   }).catch(() => {});
 };

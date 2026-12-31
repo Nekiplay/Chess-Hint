@@ -4,7 +4,7 @@ use std::{
     io::{BufRead, BufReader, Write},
     net::TcpListener,
     path::PathBuf,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::Mutex,
     time::Duration,
 };
 pub fn root() -> PathBuf {
@@ -36,7 +36,7 @@ pub fn title() -> String {
 }
 pub fn start(path: PathBuf) -> std::io::Result<String> {
     use std::hash::{BuildHasher, RandomState};
-    init_capture();
+    init_learn();
     let listener =
         TcpListener::bind("127.0.0.1:43678").or_else(|_| TcpListener::bind("127.0.0.1:0"))?;
     let host = listener.local_addr()?.to_string();
@@ -98,14 +98,14 @@ pub fn start(path: PathBuf) -> std::io::Result<String> {
                 s if method == "POST" && s.starts_with("keys?") && s.len() < 210 => {
                     ("text/plain", change(&s[5..]))
                 }
-                "capture" => ("text/plain", capture()),
-                "capture?on" if method == "POST" => {
-                    set_capture(true);
-                    ("text/plain", "ok".into())
-                }
-                "capture?off" if method == "POST" => {
-                    set_capture(false);
-                    ("text/plain", "ok".into())
+                "learn" => ("text/plain", learn()),
+                r if method == "POST" && r.starts_with("learn?") => {
+                    if let Some(mode) = crate::learn::Mode::from_key(&r[6..]) {
+                        set_learn(mode);
+                        ("text/plain", "ok".into())
+                    } else {
+                        ("text/plain", "bad mode".into())
+                    }
                 }
                 "last" => (
                     "text/plain",
@@ -212,25 +212,24 @@ pub fn keys() -> String {
         .unwrap_or_else(|| DEFAULTS.into())
 }
 
-static CAPTURE: AtomicBool = AtomicBool::new(false);
-pub fn init_capture() {
-    let on = std::fs::read_to_string(root().join("capture.txt")).is_ok_and(|s| s.trim() == "on");
-    CAPTURE.store(on, Ordering::Relaxed);
+static LEARN: Mutex<crate::learn::Mode> = Mutex::new(crate::learn::Mode::Off);
+pub fn init_learn() {
+    let mode = std::fs::read_to_string(root().join("learn.txt"))
+        .ok()
+        .and_then(|s| crate::learn::Mode::from_key(s.trim()))
+        .unwrap_or_default();
+    *LEARN.lock().unwrap() = mode;
 }
-pub fn capture_mode() -> bool {
-    CAPTURE.load(Ordering::Relaxed)
+pub fn learn_mode() -> crate::learn::Mode {
+    *LEARN.lock().unwrap()
 }
-pub fn set_capture(on: bool) {
-    CAPTURE.store(on, Ordering::Relaxed);
+pub fn set_learn(mode: crate::learn::Mode) {
+    *LEARN.lock().unwrap() = mode;
     let _ = std::fs::create_dir_all(root());
-    let _ = std::fs::write(root().join("capture.txt"), if on { "on" } else { "off" });
+    let _ = std::fs::write(root().join("learn.txt"), mode.key());
 }
-pub fn capture() -> String {
-    if capture_mode() {
-        "on".into()
-    } else {
-        "off".into()
-    }
+pub fn learn() -> String {
+    learn_mode().key().into()
 }
 pub static REQUEST: std::sync::Mutex<Option<(String, std::sync::mpsc::Sender<String>)>> =
     std::sync::Mutex::new(None);
