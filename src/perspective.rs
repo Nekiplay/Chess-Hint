@@ -134,7 +134,7 @@ impl Style {
             Slate if r < 73 && g < 73 && b < 77 => -1,
             Slate if r - b > 21 && r > 110 => 1,
             Marble if g < 103 && b < 108 && r < 140 => -1,
-            Marble if r - b > 30 && r > 135 && r > g + 5 => 1,
+            Marble if r - b > 18 && r > 110 && r > g + 3 => 1,
             Wood if r < 125 && g < 88 && r - g < 44 => -1,
             Wood if r > 187 && g > 153 && r - g < 42 && b > 134 => 1,
             Coach | CoachWide if r.min(g).min(b) > 220 => 1,
@@ -307,29 +307,35 @@ impl Style {
                 let (row, col) = ((i / 8) as f32, (i % 8) as f32);
                 let (mut white, mut black) = (0, 0);
                 if i < 56 {
-                    let mut total = 0;
+                    let mut upper_white = 0;
                     for j in 0..9 {
                         let v = 0.05 + 0.45 * j as f32 / 8.;
                         for k in 0..9 {
                             let u = 0.15 + 0.70 * k as f32 / 8.;
                             let (x, y) = self.point(n, (col + u) / 8., (row + v) / 8.);
                             match self.piece(im.at(x, y)) {
-                                1 => white += 1,
+                                1 => {
+                                    white += 1;
+                                    if j < 3 {
+                                        upper_white += 1;
+                                    }
+                                }
                                 -1 => black += 1,
                                 _ => {}
                             }
-                            total += 1;
                         }
                     }
-                    if white * 50 > total * 23 && white > black {
+                    // A small pale base must also reach the upper sample rows.
+                    // A head projecting from the next rank can cover the lower rows.
+                    if (white >= 38 || (white >= 25 && upper_white >= 3)) && white > black {
                         return 1;
-                    } else if black * 5 > total * 2 && black > white {
+                    } else if black >= 33 && black > white {
                         return -1;
                     }
                     0
                 } else {
-                    for v in [0.52, 0.60, 0.67, 0.74] {
-                        for u in [0.31, 0.4, 0.5, 0.6, 0.69] {
+                    for v in [0.18, 0.32, 0.46, 0.60] {
+                        for u in [0.22, 0.36, 0.5, 0.64, 0.78] {
                             let (x, y) = self.point(n, (col + u) / 8., (row + v) / 8.);
                             match self.piece(im.at(x, y)) {
                                 1 => white += 1,
@@ -1978,5 +1984,54 @@ fn rejects_cool_tinted_photo_boards() {
             }
         }
         assert_eq!(photo::find(&im).is_some(), expected);
+    }
+}
+
+#[test]
+fn pale_marble_opening_in_both_orientations() {
+    let n = 440;
+    let h = Marble.height(n);
+    let r = Rect { x: 0, y: 0, n };
+    let mut b = Board::default();
+    for mv in ["e2e4", "c7c5", "g1f3", "d7d6", "b1c3", "a7a6"] {
+        b.play(mv.parse().unwrap());
+    }
+    for flip in [false, true] {
+        let mut expected = cells(&b);
+        if flip {
+            expected.reverse();
+        }
+        let mut im = Image {
+            w: n,
+            h,
+            pixels: vec![0x292a30; (n * h) as usize],
+        };
+        for y in 0..h {
+            for x in 0..n {
+                if let Some(s) = Marble.square(r, x, y, false) {
+                    let i = s as usize ^ 56;
+                    im.pixels[(y * n + x) as usize] = [0xeaf0d4, 0xa0afa7][(i / 8 + i % 8) % 2];
+                }
+            }
+        }
+        for (i, p) in expected.iter().copied().enumerate() {
+            if p == b'.' {
+                continue;
+            }
+            let white = p.is_ascii_uppercase();
+            let radius = if white { 0.23 } else { 0.29 };
+            let point =
+                |u, v| Marble.point(n, ((i % 8) as f32 + u) / 8., ((i / 8) as f32 + v) / 8.);
+            let (left, top) = point(0.5 - radius, 0.12);
+            let (right, bottom) = point(0.5 + radius, 0.53);
+            for y in top..bottom {
+                for x in left..right {
+                    im.pixels[(y * n + x) as usize] = if white { 0xd4cabd } else { 0x493333 };
+                }
+            }
+        }
+        assert!(detect(&im).iter().any(|(q, s)| *s == Marble && q.near(r)));
+        assert_eq!(Marble.color_bases(&im), expected.map(side));
+        assert_eq!(Marble.read(&im, None, None), Some(expected));
     }
 }

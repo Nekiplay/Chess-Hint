@@ -435,6 +435,19 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                         s.hints.clear();
                         s.status = "Доска найдена. Расстановка не подтверждена".into();
                         publish(&shared, &s);
+                    } else if sample.is_none()
+                        && s.pos.is_none()
+                        && matches!(
+                            s.style,
+                            Some(
+                                crate::perspective::Style::Marble
+                                    | crate::perspective::Style::Slate
+                            )
+                        )
+                        && !s.status.starts_with("Доска найдена")
+                    {
+                        s.status = "Доска найдена. Нужна история ходов или position.fen".into();
+                        publish(&shared, &s);
                     }
                 }
                 // Some desktop capture paths include our own layered window.
