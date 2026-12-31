@@ -1658,6 +1658,8 @@ pub fn run() {
         let mut msg: MSG = zeroed();
         let mut first = true;
         let mut hovered = None;
+        let mut timer: Option<crate::engine::ThinkTimer> = None;
+        let mut tooltip = None;
         let mut displayed = Scene::default();
         'main: loop {
             if let Some((new, tx)) = crate::studio::REQUEST.lock().unwrap().take() {
@@ -1724,7 +1726,22 @@ pub fn run() {
             let cursor_ok = GetCursorPos(&mut cursor) != 0;
             let next = {
                 let mut d = shared.lock().unwrap();
-                // Only redraw on a square transition, independent of engine jobs.
+                let scene = &d.scene;
+                let board = scene.pos.as_ref().and_then(|p| match p.boards.as_slice() {
+                    [b] if !p.is_learn() && scene.mode == crate::learn::Mode::Off => Some(b),
+                    _ => None,
+                });
+                let now = Instant::now();
+                if d.dirty && !scene.stale {
+                    if !board.is_some_and(|b| timer.as_ref().is_some_and(|t| t.matches(b))) {
+                        timer = None;
+                    }
+                    if timer.is_none() {
+                        if let (Some(b), [hint]) = (board, scene.hints.as_slice()) {
+                            timer = crate::engine::ThinkTimer::start(b, hint, now);
+                        }
+                    }
+                }
                 let current = d.scene.pos.as_ref().and_then(|p| {
                     if !cursor_ok || d.scene.stale {
                         return None;
@@ -1733,9 +1750,27 @@ pub fn run() {
                         Some(t) => t.square(d.scene.area, cursor.x, cursor.y, p.flip),
                         None => d.scene.area.square(cursor.x, cursor.y, p.flip),
                     }
-                    .filter(|&sq| p.boards[0].occupied().has(sq))
                 });
-                if d.dirty || current != hovered {
+                let tip = timer.as_ref().and_then(|t| {
+                    if current.is_none()
+                        || scene.help
+                        || scene.hints.is_empty()
+                        || !t.matches(board?)
+                    {
+                        return None;
+                    }
+                    let rating = crate::studio::rating();
+                    Some((
+                        (cursor.x - ox).clamp(0, (w - 156).max(0)),
+                        (cursor.y - oy + 24).min(h - 26),
+                        rating,
+                        t.left(rating, now),
+                    ))
+                });
+                let current = current
+                    .filter(|&sq| d.scene.pos.as_ref().unwrap().boards[0].occupied().has(sq));
+                if d.dirty || current != hovered || tooltip != tip {
+                    tooltip = tip;
                     hovered = current;
                     d.dirty = false;
                     Some(d.scene.clone())
@@ -1749,6 +1784,16 @@ pub fn run() {
                     break;
                 }
                 paint(mem, &scene, hovered, w, h, ox, oy);
+                if let Some((x, y, rating, left)) = tooltip {
+                    text(
+                        mem,
+                        x,
+                        y,
+                        &format!(" {rating} ≈ 0:{left:02} "),
+                        0xffffff,
+                        18,
+                    );
+                }
                 displayed = scene;
 
                 if first {
@@ -1792,6 +1837,7 @@ mod tests {
                 ranked: vec![mv],
                 reply: None,
                 score: None,
+                gap_cp: None,
                 depth: None,
                 plan: vec![],
             }],

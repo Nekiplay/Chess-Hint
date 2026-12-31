@@ -37,6 +37,7 @@ function labels() {
     branch: tr("Проверить вариант", "Explore line"),
     moves: tr("Запись ходов", "Moves"),
     stats: tr("Статистика", "Statistics"),
+    ratingLabel: tr("Рейтинг для таймера (10+0)", "Timer rating (10+0)"),
     settings: tr("Настройки", "Settings"),
     shortcuts: tr("Клавиши тренажёра", "Trainer shortcuts"),
     gear: tr("⚙ Настройки", "⚙ Settings"),
@@ -488,6 +489,27 @@ $("guides").onchange = () => {
   localStorage.guides = $("guides").checked ? "on" : "off";
   board();
 };
+const rating = $("rating");
+let savedRating = 1500;
+async function syncRating(save = false) {
+  if (save && !rating.reportValidity()) return;
+  rating.disabled = true;
+  $("ratingStatus").textContent = "";
+  try {
+    const response = save
+      ? await fetch("rating?" + rating.valueAsNumber, { method: "POST" })
+      : await fetch("rating", { cache: "no-store" });
+    const result = (await response.text()).trim();
+    if (!response.ok || (save && result !== "ok")) throw new Error();
+    savedRating = save ? rating.valueAsNumber : Number(result);
+  } catch {
+    $("ratingStatus").textContent = tr("Ошибка обновления рейтинга", "Could not update rating");
+  } finally {
+    rating.value = savedRating;
+    rating.disabled = false;
+  }
+}
+rating.onchange = () => syncRating(true);
 const learnMode = $("learnMode");
 let savedMode = "off";
 let savingMode = false;
@@ -709,6 +731,7 @@ fetch("keys")
   });
 $("gear").onclick = () => {
   syncMode();
+  syncRating();
   globalEditor();
   $("prefs").showModal();
 };

@@ -98,6 +98,11 @@ pub fn start(path: PathBuf) -> std::io::Result<String> {
                 s if method == "POST" && s.starts_with("keys?") && s.len() < 210 => {
                     ("text/plain", change(&s[5..]))
                 }
+                "rating" => ("text/plain", rating().to_string()),
+                r if method == "POST" && r.starts_with("rating?") => {
+                    let ok = parse_rating(&r[7..]).is_some_and(|n| save_rating(n).is_ok());
+                    ("text/plain", if ok { "ok" } else { "error" }.into())
+                }
                 "learn" => ("text/plain", learn()),
                 r if method == "POST" && r.starts_with("learn?") => {
                     if let Some(mode) = crate::learn::Mode::from_key(&r[6..]) {
@@ -288,4 +293,33 @@ fn shortcuts() {
         parse_keys(&DEFAULTS.replace("Insert", "Shift+F8")).unwrap()[5],
         (4, 119)
     )
+}
+
+fn parse_rating(s: &str) -> Option<u16> {
+    s.trim().parse().ok().filter(|n| (400..=3000).contains(n))
+}
+static RATING: std::sync::LazyLock<Mutex<u16>> = std::sync::LazyLock::new(|| {
+    Mutex::new(
+        std::fs::read_to_string(root().join("rating.txt"))
+            .ok()
+            .and_then(|s| parse_rating(&s))
+            .unwrap_or(1500),
+    )
+});
+pub fn rating() -> u16 {
+    *RATING.lock().unwrap()
+}
+fn save_rating(n: u16) -> std::io::Result<()> {
+    let mut value = RATING.lock().unwrap();
+    std::fs::create_dir_all(root())?;
+    std::fs::write(root().join("rating.txt"), n.to_string())?;
+    *value = n;
+    Ok(())
+}
+#[test]
+fn rating_limits() {
+    assert_eq!(parse_rating("1500"), Some(1500));
+    for s in ["399", "3001", "1.5", ""] {
+        assert_eq!(parse_rating(s), None);
+    }
 }

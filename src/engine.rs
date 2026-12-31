@@ -16,6 +16,7 @@ pub struct Hint {
     pub ranked: Vec<Move>,
     pub reply: Option<Move>,
     pub score: Option<i32>,
+    pub gap_cp: Option<i32>,
     pub depth: Option<u32>,
     pub plan: Vec<Move>,
 }
@@ -232,6 +233,14 @@ impl Engine {
                         return Ok(Some(Hint {
                             ranked,
                             reply: idx.and_then(|i| answers[i]),
+                            gap_cp: if options[0].is_some_and(|(_, m)| m.to_string() == main)
+                                && depths[0].is_some()
+                                && depths[0] == depths[1]
+                            {
+                                options[0].zip(options[1]).map(|(a, b)| a.0 - b.0)
+                            } else {
+                                None
+                            },
                             depth: idx.and_then(|i| depths[i]),
                             score: idx.and_then(|i| options[i]).map(|p| p.0),
                             side: b.side_to_move(),
@@ -287,6 +296,7 @@ impl Engine {
                         ranked,
                         reply: answers[0],
                         score: options[0].map(|p| p.0),
+                        gap_cp: options[0].zip(options[1]).map(|(a, b)| a.0 - b.0),
                         depth: Some(depth),
                         plan: Vec::new(),
                     });
@@ -386,4 +396,82 @@ fn refine_tactical_capture() {
     assert_eq!(hint.mv.to_string(), "d5c5");
     assert_eq!(hint.ranked[0], hint.mv);
     assert!(b.is_legal(hint.mv));
+}
+
+// Rough 10+0 budget, frozen at the first suggestion to avoid jumps during MultiPV.
+pub struct ThinkTimer {
+    hash: u64,
+    started: std::time::Instant,
+    base: u64,
+}
+impl ThinkTimer {
+    pub fn start(board: &Board, hint: &Hint, now: std::time::Instant) -> Option<Self> {
+        let best = *hint.ranked.first()?;
+        let legal = parse_uci_move(board, &best.to_string()).ok()?;
+        if hint.side != board.side_to_move() || !board.is_legal(legal) {
+            return None;
+        }
+        let mut count = 0;
+        board.generate_moves(|moves| {
+            count += moves.len();
+            false
+        });
+        let mut after = board.clone();
+        after.play(legal);
+        let forcing =
+            board.occupied().len() > after.occupied().len() || !after.checkers().is_empty();
+        let base = if count == 1 {
+            1
+        } else if after.status() == GameStatus::Won {
+            3
+        } else {
+            let close = hint.gap_cp.is_some_and(|gap| (0..=35).contains(&gap));
+            let seconds = 5 + count.min(48) as u64 / 3 + if close { 4 } else { 0 };
+            if board.fullmove_number() <= 5 {
+                seconds / 3
+            } else if forcing {
+                seconds * 2 / 3
+            } else {
+                seconds
+            }
+        };
+        Some(Self {
+            hash: board.hash(),
+            started: now,
+            base,
+        })
+    }
+    pub fn matches(&self, b: &Board) -> bool {
+        self.hash == b.hash()
+    }
+    pub fn left(&self, rating: u16, now: std::time::Instant) -> u64 {
+        let factor = 100 + (1500 - rating as i32) / 25;
+        let seconds = ((self.base * factor as u64 + 50) / 100).max(1);
+        seconds.saturating_sub(now.duration_since(self.started).as_secs())
+    }
+}
+#[test]
+fn countdown_tracks_position() {
+    let mut board = Board::default();
+    let now = std::time::Instant::now();
+    let mv = "e2e4".parse().unwrap();
+    let hint = Hint {
+        side: Color::White,
+        mv,
+        ranked: vec![mv],
+        reply: None,
+        score: None,
+        gap_cp: Some(10),
+        depth: Some(8),
+        plan: vec![],
+    };
+    let timer = ThinkTimer::start(&board, &hint, now).unwrap();
+    let initial = timer.left(1500, now);
+    assert!(timer.left(800, now) > initial && initial > timer.left(2300, now));
+    assert_eq!(timer.left(1500, now + Duration::from_secs(2)), initial - 2);
+    assert_eq!(timer.left(1500, now + Duration::from_secs(90)), 0);
+    assert!(timer.matches(&board));
+    board.play(mv);
+    assert!(!timer.matches(&board));
+    assert!(ThinkTimer::start(&board, &hint, now).is_none());
 }

@@ -827,6 +827,7 @@ fn plan_hint(plan: Vec<Move>) -> Vec<Hint> {
         ranked: vec![mv],
         reply: None,
         score: None,
+        gap_cp: None,
         depth: None,
         plan,
     }]
@@ -849,6 +850,7 @@ fn ranked_hint(mut moves: Vec<Move>) -> Vec<Hint> {
         ranked: unique,
         reply: None,
         score: None,
+        gap_cp: None,
         depth: None,
         plan: Vec::new(),
     }]
@@ -908,6 +910,7 @@ pub fn suggestions(a: &Cells, boards: &[Board]) -> Vec<Hint> {
                         ranked: vec![mv],
                         reply: None,
                         score: None,
+                        gap_cp: None,
                         depth: None,
                         plan,
                     });
@@ -951,6 +954,7 @@ pub fn suggestions(a: &Cells, boards: &[Board]) -> Vec<Hint> {
             ranked: moves,
             reply: None,
             score: None,
+            gap_cp: None,
             depth: None,
             plan: Vec::new(),
         });
