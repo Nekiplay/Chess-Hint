@@ -290,14 +290,22 @@ impl Position {
                     }
                 }
             }
-            if flip {
+            // Learn boards are sparse and cannot be oriented by material.
+            // Unless the previous Learn position proves the orientation, assume
+            // the normal white-at-bottom view.
+            let fallback = forced.unwrap_or(false);
+            if fallback {
                 a.reverse();
             }
             let boards = crate::learn::boards(&a);
             if boards.is_empty() {
                 return None;
             }
-            return Some(Self { a, flip, boards });
+            return Some(Self {
+                a,
+                flip: fallback,
+                boards,
+            });
         }
         if let Some(prev) = old {
             let mut view = raw;

@@ -652,6 +652,46 @@ mod tests {
     }
 
     #[test]
+    fn sparse_learn_defaults_to_white_bottom_and_keeps_direction() {
+        // Pawn lesson level with one white pawn above the centre. Material cannot
+        // tell which side is at the bottom; a normal Learn view has White below.
+        let raw = from_placement("*7/3*4/1*6/4*P3/2*5/8/8/8");
+        let p = Position::read(raw, None, None).unwrap();
+        assert!(p.is_learn());
+        assert!(!p.flip);
+        assert_eq!(p.a, raw);
+        let hints = suggestions(&p.a, &p.boards);
+        assert_eq!(hints.len(), 1);
+        assert_eq!(hints[0].mv.to_string(), "f5f6");
+        let mut after = p.a;
+        after[3 * 8 + 5] = b'.';
+        after[2 * 8 + 5] = b'P';
+        let q = Position::read(after, Some(&p), None).unwrap();
+        assert!(!q.flip);
+        assert_eq!(q.a, after);
+        assert_eq!(p.transition(&after).unwrap().1.to_string(), "f5f6");
+
+        // Another Learn puzzle must not inherit a wrong orientation from the
+        // previous sparse position; its pawns also advance toward the top.
+        let epu = from_placement("8/8/8/1**1*3/3*2*1/P1PP3P/8/8");
+        let r = Position::read(epu, Some(&q), None).unwrap();
+        assert!(!r.flip);
+        assert_eq!(r.a, epu);
+        let hs = suggestions(&r.a, &r.boards);
+        assert!(!hs.is_empty());
+        let mvs = if hs[0].plan.is_empty() {
+            vec![hs[0].mv]
+        } else {
+            hs[0].plan.clone()
+        };
+        for mv in mvs {
+            let from = ((mv.from as usize) ^ 56) / 8;
+            let to = ((mv.to as usize) ^ 56) / 8;
+            assert!(to < from, "white pawn move must go up on screen: {mv}");
+        }
+    }
+
+    #[test]
     fn stars_are_immobile_targets_and_captured() {
         let canonical = from_placement("8/5*2/8/8/3Q4/8/5*2/8");
         let mut raw = canonical;
