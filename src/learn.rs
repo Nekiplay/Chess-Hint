@@ -735,12 +735,24 @@ fn shortest_plan(a: &Cells, mode: Mode) -> Option<Vec<Move>> {
             if !seen.insert(m.next) {
                 continue;
             }
+            if nodes.len() >= 200_000 {
+                return None;
+            }
             let next_idx = nodes.len();
             nodes.push((m.next, Some(idx), Some(m.mv)));
             let solved = match mode {
                 Mode::Capture | Mode::Battle => !m.next.iter().any(|&c| is_enemy(c, side)),
                 Mode::Defense => safe_after(&m.next, side),
-                Mode::Check => in_check(&m.next, !side),
+                Mode::Check => {
+                    // A check or setup move must not allow a legal capture.
+                    // Even a defended sacrifice loses a piece in this exercise.
+                    let mut replies = Vec::new();
+                    moves_from(&m.next, !side, None, &mut replies);
+                    if replies.iter().any(|reply| reply.capture) {
+                        continue;
+                    }
+                    in_check(&m.next, !side)
+                }
                 Mode::Mate if in_check(&m.next, !side) => {
                     let mut replies = Vec::new();
                     moves_from(&m.next, !side, None, &mut replies);
@@ -767,9 +779,6 @@ fn shortest_plan(a: &Cells, mode: Mode) -> Option<Vec<Move>> {
             }
             if mode != Mode::Battle || safe_after(&m.next, side) {
                 queue.push_back(next_idx);
-            }
-            if nodes.len() >= 200_000 {
-                return None;
             }
         }
     }
@@ -1175,6 +1184,39 @@ mod tests {
                 .unwrap();
             assert!(!needs_defense(&defense.next));
         }
+    }
+
+    #[test]
+    fn check_does_not_sacrifice_the_rook() {
+        let a = from_placement("4k3/8/2b5/8/8/8/8/R7");
+        for flip in [false, true] {
+            let mut raw = a;
+            if flip {
+                raw.reverse();
+            }
+            let p = Position::read_with(raw, None, Some(flip), true).unwrap();
+            let hints = suggestions_mode(&p.a, &p.boards, Mode::Check);
+            assert_eq!(hints.len(), 1);
+            assert_eq!(hints[0].plan, ["a1e1".parse::<Move>().unwrap()]);
+        }
+    }
+
+    #[test]
+    fn check_uses_safe_setup_if_both_immediate_checks_lose_the_rook() {
+        // Kxa8 and Bxb1 refute the two immediate checks.
+        let mut a = from_placement("1k6/8/8/8/8/8/2b5/R7");
+        let plan = shortest_plan(&a, Mode::Check).unwrap();
+        assert!(plan.len() > 1);
+        for mv in plan {
+            assert!(!in_check(&a, Color::Black));
+            a = moves_free(&a, Color::White, None)
+                .into_iter()
+                .find(|m| m.mv == mv)
+                .unwrap()
+                .next;
+            assert!(!moves_free(&a, Color::Black, None).iter().any(|m| m.capture));
+        }
+        assert!(in_check(&a, Color::Black));
     }
 
     #[test]
