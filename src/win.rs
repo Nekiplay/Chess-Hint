@@ -9,6 +9,7 @@ use std::{
     path::PathBuf,
     ptr::{null, null_mut},
     sync::{
+        atomic::{AtomicU64, Ordering},
         mpsc::{channel, Receiver, Sender},
         Arc, Mutex,
     },
@@ -201,7 +202,17 @@ fn engine_path() -> Option<PathBuf> {
     }
     Some(path)
 }
-fn worker(rx: Receiver<Job>, tx: Sender<(u64, bool, Result<Vec<Hint>, String>)>) {
+#[derive(Clone, Copy)]
+enum Stage {
+    Quick,
+    Deepening,
+    Done,
+}
+fn worker(
+    rx: Receiver<Job>,
+    tx: Sender<(u64, Stage, Result<Vec<Hint>, String>)>,
+    current: Arc<AtomicU64>,
+) {
     let mut engine = engine_path().and_then(|path| Engine::start(&path).ok());
     let mut pending = None;
     while let Some(mut job) = pending.take().or_else(|| rx.recv().ok()) {
@@ -215,7 +226,7 @@ fn worker(rx: Receiver<Job>, tx: Sender<(u64, bool, Result<Vec<Hint>, String>)>)
             if let Some(key) = job.key {
                 let _ = tx.send((
                     key,
-                    false,
+                    Stage::Done,
                     Ok(crate::learn::suggestions_context(
                         &learn,
                         &job.boards,
@@ -233,7 +244,7 @@ fn worker(rx: Receiver<Job>, tx: Sender<(u64, bool, Result<Vec<Hint>, String>)>)
             if let Some(key) = job.key {
                 let _ = tx.send((
                     key,
-                    false,
+                    Stage::Done,
                     Err("Не удалось запустить встроенный Stockfish".into()),
                 ));
             }
@@ -247,15 +258,20 @@ fn worker(rx: Receiver<Job>, tx: Sender<(u64, bool, Result<Vec<Hint>, String>)>)
         };
         let result = e.suggestions(&job.boards, job.training);
         let failed = result.is_err();
-        let refine = !job.training
-            && job.boards.len() == 1
-            && result
-                .as_ref()
-                .is_ok_and(|h| h.first().is_some_and(|hint| hint.ranked.len() > 1));
+        let initial = match result.as_deref() {
+            Ok([hint]) if !job.training && job.boards.len() == 1 && hint.ranked.len() > 1 => {
+                Some(hint.clone())
+            }
+            _ => None,
+        };
         if tx
             .send((
                 key,
-                refine,
+                if initial.is_some() {
+                    Stage::Quick
+                } else {
+                    Stage::Done
+                },
                 result.map_err(|_| "Ошибка Stockfish".to_owned()),
             ))
             .is_err()
@@ -266,18 +282,35 @@ fn worker(rx: Receiver<Job>, tx: Sender<(u64, bool, Result<Vec<Hint>, String>)>)
             engine = None;
             continue;
         }
-        if refine {
-            match e.refine(&job.boards[0], || {
-                pending = rx.try_recv().ok();
-                pending.is_some()
-            }) {
-                Ok(Some(hint)) => {
-                    if tx.send((key, false, Ok(vec![hint]))).is_err() {
-                        return;
+        if let Some(mut latest) = initial {
+            let mut last_update = Instant::now();
+            let result = e.refine(
+                &job.boards[0],
+                || {
+                    pending = rx.try_recv().ok();
+                    pending.is_some() || current.load(Ordering::Relaxed) != key
+                },
+                |hint| {
+                    let d = hint.depth.unwrap_or(0);
+                    if d > latest.depth.unwrap_or(0)
+                        && last_update.elapsed() >= Duration::from_millis(250)
+                    {
+                        last_update = Instant::now();
+                        let _ = tx.send((key, Stage::Deepening, Ok(vec![hint.clone()])));
+                        latest = hint;
                     }
-                }
-                Ok(None) => (),
+                },
+            );
+            match result {
+                Ok(Some(hint)) if hint.depth >= latest.depth => latest = hint,
                 Err(_) => engine = None,
+                _ => (),
+            }
+            // Keep the deepest displayed result if interrupted by a preview.
+            if current.load(Ordering::Relaxed) == key
+                && tx.send((key, Stage::Done, Ok(vec![latest]))).is_err()
+            {
+                return;
             }
         }
     }
@@ -369,7 +402,9 @@ impl Recovery {
 fn track(shared: Shared, commands: Receiver<Action>) {
     let (work, rx) = channel();
     let (results, answers) = channel();
-    thread::spawn(move || worker(rx, results));
+    let generation = Arc::new(AtomicU64::new(0));
+    let current = generation.clone();
+    thread::spawn(move || worker(rx, results, current));
 
     crate::studio::init_learn();
     let mut s = Scene {
@@ -410,7 +445,7 @@ fn track(shared: Shared, commands: Receiver<Action>) {
             force = None;
             scan = now;
             refresh = true;
-            key += 1;
+            key = generation.fetch_add(1, Ordering::Relaxed) + 1;
             ready = None;
             publish(&shared, &s);
         }
@@ -455,7 +490,7 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                     recovery = Recovery::default();
                     clean = None;
                     previous = None;
-                    key += 1;
+                    key = generation.fetch_add(1, Ordering::Relaxed) + 1;
                 }
                 Action::Help => s.help = !s.help,
             }
@@ -471,7 +506,7 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                 recovery.detach(&mut s);
                 previous = None;
                 clean = None;
-                key += 1;
+                key = generation.fetch_add(1, Ordering::Relaxed) + 1;
                 publish(&shared, &s);
             }
             thread::sleep(Duration::from_millis(60));
@@ -485,12 +520,14 @@ fn track(shared: Shared, commands: Receiver<Action>) {
         if !recovery.host.is_null() && unsafe { IsWindow(recovery.host) == 0 } {
             recovery.host = null_mut();
         }
-        for (id, quick, result) in ready.take().into_iter().chain(answers.try_iter()) {
+        for (id, stage, result) in ready.take().into_iter().chain(answers.try_iter()) {
             if id == key {
                 match result {
                     Ok(h) => {
-                        s.status = if quick {
+                        s.status = if matches!(stage, Stage::Quick) {
                             "Быстрая оценка".into()
+                        } else if matches!(stage, Stage::Deepening) {
+                            "Уточнение…".into()
                         } else if h.is_empty()
                             && (s.mode.exercise().is_some()
                                 || s.pos.as_ref().is_some_and(|p| p.is_learn()))
@@ -618,7 +655,7 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                                 recovery.detach(&mut s);
                                 recovery.host = owner(area, next);
                             }
-                            key += 1;
+                            key = generation.fetch_add(1, Ordering::Relaxed) + 1;
                             force = None;
                         }
                         clean = None;
@@ -693,7 +730,7 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                         }
                     } else {
                         recovery.detach(&mut s);
-                        key += 1;
+                        key = generation.fetch_add(1, Ordering::Relaxed) + 1;
                         previous = None;
                         clean = None;
                         publish(&shared, &s);
@@ -798,7 +835,7 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                                 }
                             }
                             last_seen = now;
-                            key += 1;
+                            key = generation.fetch_add(1, Ordering::Relaxed) + 1;
                             s.stale = false;
                             s.status = if p.is_learn() || s.mode.exercise().is_some() {
                                 "Анализ…"
@@ -872,7 +909,7 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                 recovery.detach(&mut s);
                 clean = None;
                 previous = None;
-                key += 1;
+                key = generation.fetch_add(1, Ordering::Relaxed) + 1;
                 scan = now;
                 publish(&shared, &s);
             }
@@ -1229,6 +1266,9 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
             );
         }
         if let Some(h) = s.hints.first() {
+            if let Some(depth) = h.depth.filter(|_| p.boards.len() == 1) {
+                label.push_str(&format!("  Глубина {depth}"));
+            }
             if let Some(cp) = h.score.filter(|_| p.boards.len() == 1) {
                 label.push_str(&format!(
                     "  {:+.2}",
@@ -1752,6 +1792,7 @@ mod tests {
                 ranked: vec![mv],
                 reply: None,
                 score: None,
+                depth: None,
                 plan: vec![],
             }],
             ..Default::default()
@@ -1859,10 +1900,44 @@ mod tests {
         }
     }
 
+    fn progressive_stockfish_can_be_interrupted(engine: &mut super::Engine) {
+        use super::*;
+        let b = Board::default();
+        let count = std::cell::Cell::new(0);
+        let mut depth = 0;
+        let result = engine
+            .refine(
+                &b,
+                || count.get() >= 3,
+                |hint| {
+                    assert_eq!(hint.ranked[0], hint.mv);
+                    assert!(b.is_legal(hint.mv));
+                    let next = hint.depth.unwrap();
+                    assert!(next > depth);
+                    depth = next;
+                    count.set(count.get() + 1);
+                },
+            )
+            .unwrap();
+        assert!(result.is_none());
+        assert_eq!(count.get(), 3);
+        let next: Board = "7k/8/5K1R/8/8/8/8/8 b - - 0 1".parse().unwrap();
+        assert_eq!(
+            engine
+                .suggest(&next, false)
+                .unwrap()
+                .unwrap()
+                .mv
+                .to_string(),
+            "h8g8"
+        );
+    }
+
     #[test]
     fn bundled_stockfish() {
         let path = super::engine_path().expect("unpack Stockfish");
         let mut engine = super::Engine::start(&path).expect("UCI handshake");
+        progressive_stockfish_can_be_interrupted(&mut engine);
         for training in [false, true] {
             let b = super::Board::default();
             let hint = engine.suggest(&b, training).unwrap().unwrap();

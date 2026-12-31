@@ -2,9 +2,13 @@ use cozy_chess::{util::parse_uci_move, Board, Color, GameStatus, Move};
 use std::{
     io::{self, BufRead, BufReader, Write},
     path::Path,
-    process::{Child, ChildStdout, Command, Stdio},
-    time::{SystemTime, UNIX_EPOCH},
+    process::{Child, Command, Stdio},
+    sync::mpsc::{self, Receiver, RecvTimeoutError},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
+const QUICK_MS: u32 = 110;
+const TOTAL_MS: u32 = 300_000;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hint {
     pub side: Color,
@@ -12,11 +16,12 @@ pub struct Hint {
     pub ranked: Vec<Move>,
     pub reply: Option<Move>,
     pub score: Option<i32>,
+    pub depth: Option<u32>,
     pub plan: Vec<Move>,
 }
 pub struct Engine {
     child: Child,
-    out: BufReader<ChildStdout>,
+    out: Receiver<io::Result<String>>,
     rand: u64,
     preview: Option<(Board, bool, Vec<Hint>)>,
 }
@@ -40,7 +45,17 @@ impl Engine {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()?;
-        let out = BufReader::new(child.stdout.take().unwrap());
+        // Stockfish can be silent for seconds between deep iterations.
+        // Keep cancellation responsive even when no info line is available.
+        let reader = BufReader::new(child.stdout.take().unwrap());
+        let (tx, out) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in reader.lines() {
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
         let mut e = Self {
             child,
             out,
@@ -64,11 +79,9 @@ impl Engine {
         writeln!(self.child.stdin.as_mut().unwrap(), "{s}")
     }
     fn line(&mut self) -> io::Result<String> {
-        let mut line = String::new();
-        if self.out.read_line(&mut line)? == 0 {
-            return Err(io::ErrorKind::UnexpectedEof.into());
-        }
-        Ok(line)
+        self.out
+            .recv()
+            .map_err(|_| io::Error::from(io::ErrorKind::UnexpectedEof))?
     }
     fn sample(&mut self) -> u64 {
         self.rand = self.rand.wrapping_mul(6364136223846793005).wrapping_add(1);
@@ -100,15 +113,16 @@ impl Engine {
     }
 
     pub fn suggest(&mut self, b: &Board, training: bool) -> io::Result<Option<Hint>> {
-        self.search(b, training, 110, || false)
+        self.search(b, training, QUICK_MS, || false, |_| {})
     }
 
     pub fn refine(
         &mut self,
         b: &Board,
         cancelled: impl FnMut() -> bool,
+        progress: impl FnMut(Hint),
     ) -> io::Result<Option<Hint>> {
-        self.search(b, false, 850, cancelled)
+        self.search(b, false, TOTAL_MS - QUICK_MS, cancelled, progress)
     }
 
     fn search(
@@ -117,6 +131,7 @@ impl Engine {
         training: bool,
         millis: u32,
         mut cancelled: impl FnMut() -> bool,
+        mut progress: impl FnMut(Hint),
     ) -> io::Result<Option<Hint>> {
         if b.status() != GameStatus::Ongoing {
             return Ok(None);
@@ -127,19 +142,32 @@ impl Engine {
             "setoption name MultiPV value {n}\nposition fen {b}\ngo movetime {millis}"
         ))?;
         let mut stopped = false;
+        let mut depths = [None; 4];
+        let mut published = 0;
+        let mut count = 0;
+        b.generate_moves(|moves| {
+            count += moves.len();
+            count >= n
+        });
+        let lines = count.min(n);
         let mut answers = [None; 4];
         let mut options: [Option<(i32, Move)>; 4] = [None; 4];
         loop {
-            let l = self.line()?;
-            // Drain through bestmove after stop so the next position never
-            // consumes a line belonging to the cancelled search.
-            if stopped || cancelled() {
+            if !stopped && cancelled() {
+                self.send("stop")?;
+                stopped = true;
+            }
+            let l = match self.out.recv_timeout(Duration::from_millis(15)) {
+                Ok(line) => line?,
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(io::ErrorKind::UnexpectedEof.into())
+                }
+            };
+            // Drain through bestmove so a cancelled search cannot leak into the next one.
+            if stopped {
                 if l.starts_with("bestmove ") {
                     return Ok(None);
-                }
-                if !stopped {
-                    self.send("stop")?;
-                    stopped = true;
                 }
                 continue;
             }
@@ -204,6 +232,7 @@ impl Engine {
                         return Ok(Some(Hint {
                             ranked,
                             reply: idx.and_then(|i| answers[i]),
+                            depth: idx.and_then(|i| depths[i]),
                             score: idx.and_then(|i| options[i]).map(|p| p.0),
                             side: b.side_to_move(),
                             mv: chosen.parse::<Move>().unwrap(),
@@ -217,6 +246,7 @@ impl Engine {
                 .and_then(|s| s.parse::<usize>().ok())
                 .filter(|&v| (1..=4).contains(&v))
             {
+                depths[idx - 1] = get("depth").and_then(|d| d.parse::<u32>().ok());
                 answers[idx - 1] = a
                     .iter()
                     .position(|v| *v == "pv")
@@ -230,6 +260,37 @@ impl Engine {
                             .map(|n| n.signum() * 10000)
                     })
                     .zip(get("pv").and_then(|v| v.parse::<Move>().ok()));
+                // MultiPV may mix depths while an iteration is in flight.
+                // Publish only a complete, legal ranking at a new depth.
+                if idx != lines || millis <= QUICK_MS {
+                    continue;
+                }
+                let Some(depth) = depths[0] else {
+                    continue;
+                };
+                if depth <= published || depths[..lines].iter().any(|&d| d != Some(depth)) {
+                    continue;
+                }
+                let mut ranked = Vec::with_capacity(lines);
+                for (_, mv) in options[..lines].iter().flatten() {
+                    if !ranked.contains(mv)
+                        && parse_uci_move(b, &mv.to_string()).is_ok_and(|legal| b.is_legal(legal))
+                    {
+                        ranked.push(*mv);
+                    }
+                }
+                if ranked.len() == lines && !ranked.is_empty() {
+                    published = depth;
+                    progress(Hint {
+                        side: b.side_to_move(),
+                        mv: ranked[0],
+                        ranked,
+                        reply: answers[0],
+                        score: options[0].map(|p| p.0),
+                        depth: Some(depth),
+                        plan: Vec::new(),
+                    });
+                }
             }
         }
     }
@@ -287,10 +348,41 @@ fn refine_tactical_capture() {
     let b: Board = "7r/1q3k1p/p2p1ppQ/2rRp3/4P1P1/5P2/P7/K2R4 w - - 0 1"
         .parse()
         .unwrap();
-    assert!(engine.refine(&Board::default(), || true).unwrap().is_none());
+    assert!(engine
+        .refine(
+            &Board::default(),
+            || true,
+            |_| panic!("cancelled search published")
+        )
+        .unwrap()
+        .is_none());
     let fast = engine.suggest(&b, false).unwrap().unwrap();
     assert!(b.is_legal(fast.mv));
-    let hint = engine.refine(&b, || false).unwrap().unwrap();
+    let mut depths = Vec::new();
+    let start = std::time::Instant::now();
+    let hint = engine
+        .refine(
+            &b,
+            || false,
+            |h| {
+                assert_eq!(h.mv, h.ranked[0]);
+                assert!(h.ranked.iter().all(|m| b.is_legal(*m)));
+                depths.push(h.depth.unwrap());
+                println!(
+                    "{:?} depth {} move {}",
+                    start.elapsed(),
+                    depths.last().unwrap(),
+                    h.mv
+                );
+            },
+        )
+        .unwrap()
+        .unwrap();
+    println!(
+        "quick {:?}, completed depths {depths:?}, final {:?}",
+        fast.depth, hint.depth
+    );
+    assert!(depths.len() >= 3 && depths.windows(2).all(|d| d[0] < d[1]));
     assert_eq!(hint.mv.to_string(), "d5c5");
     assert_eq!(hint.ranked[0], hint.mv);
     assert!(b.is_legal(hint.mv));
