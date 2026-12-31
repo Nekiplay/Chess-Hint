@@ -15,9 +15,30 @@ pub enum Mode {
     Check,
     OutOfCheck,
     Mate,
+    Setup,
+    Castling,
+    EnPassant,
+    Stalemate,
+    Value,
+    CheckTwo,
 }
 
+mod exercises;
+pub use exercises::Context;
+
 impl Mode {
+    pub fn exercise(self) -> Option<&'static str> {
+        match self {
+            Self::Setup => Some("Расстановка фигур"),
+            Self::Castling => Some("Рокировка"),
+            Self::EnPassant => Some("Взятие на проходе"),
+            Self::Stalemate => Some("Пат"),
+            Self::Value => Some("Ценность фигур"),
+            Self::CheckTwo => Some("Шах в два хода"),
+            _ => None,
+        }
+    }
+
     pub fn key(self) -> &'static str {
         match self {
             Mode::Off => "off",
@@ -27,6 +48,12 @@ impl Mode {
             Mode::Check => "check",
             Mode::OutOfCheck => "outofcheck",
             Mode::Mate => "mate",
+            Self::Setup => "setup",
+            Self::Castling => "castling",
+            Self::EnPassant => "enpassant",
+            Self::Stalemate => "stalemate",
+            Self::Value => "value",
+            Self::CheckTwo => "checktwo",
         }
     }
 
@@ -39,6 +66,12 @@ impl Mode {
             "check" => Mode::Check,
             "outofcheck" => Mode::OutOfCheck,
             "mate" => Mode::Mate,
+            "setup" => Self::Setup,
+            "castling" => Self::Castling,
+            "enpassant" => Self::EnPassant,
+            "stalemate" => Self::Stalemate,
+            "value" => Self::Value,
+            "checktwo" => Self::CheckTwo,
             _ => return None,
         })
     }
@@ -723,16 +756,36 @@ fn shortest_plan(a: &Cells, mode: Mode) -> Option<Vec<Move>> {
         let cells = nodes[idx].0;
         let mut moves = Vec::new();
         moves_from(&cells, side, None, &mut moves);
+        // Break ties at the root by rescuing an exposed piece first.
+        if idx == 0 && mode == Mode::Defense {
+            moves.sort_by_cached_key(|m| {
+                let from = m.mv.from as usize ^ 56;
+                let exposed = attacked(a, from, !side) && !attacked(a, from, side);
+                (!exposed, value(a[from]))
+            });
+        }
         for m in moves {
             if !seen.insert(m.next) {
                 continue;
+            }
+            if nodes.len() >= 200_000 {
+                return None;
             }
             let next_idx = nodes.len();
             nodes.push((m.next, Some(idx), Some(m.mv)));
             let solved = match mode {
                 Mode::Capture | Mode::Battle => !m.next.iter().any(|&c| is_enemy(c, side)),
                 Mode::Defense => safe_after(&m.next, side),
-                Mode::Check => in_check(&m.next, !side),
+                Mode::Check => {
+                    // A check or setup move must not allow a legal capture.
+                    // Even a defended sacrifice loses a piece in this exercise.
+                    let mut replies = Vec::new();
+                    moves_from(&m.next, !side, None, &mut replies);
+                    if replies.iter().any(|reply| reply.capture) {
+                        continue;
+                    }
+                    in_check(&m.next, !side)
+                }
                 Mode::Mate if in_check(&m.next, !side) => {
                     let mut replies = Vec::new();
                     moves_from(&m.next, !side, None, &mut replies);
@@ -759,9 +812,6 @@ fn shortest_plan(a: &Cells, mode: Mode) -> Option<Vec<Move>> {
             }
             if mode != Mode::Battle || safe_after(&m.next, side) {
                 queue.push_back(next_idx);
-            }
-            if nodes.len() >= 200_000 {
-                return None;
             }
         }
     }
@@ -809,13 +859,23 @@ fn out_of_check_hints(a: &Cells) -> Vec<Hint> {
     ranked_hint(moves.into_iter().map(|m| m.mv).collect())
 }
 
+#[cfg(test)]
 pub fn suggestions_mode(a: &Cells, boards: &[Board], mode: Mode) -> Vec<Hint> {
+    suggestions_context(a, boards, mode, Context::default())
+}
+
+pub fn suggestions_context(a: &Cells, boards: &[Board], mode: Mode, context: Context) -> Vec<Hint> {
+    if mode.exercise().is_some() {
+        return exercises::plan(a, mode, context)
+            .map(plan_hint)
+            .unwrap_or_default();
+    }
     let wk = has_king(a, Color::White);
     let bk = has_king(a, Color::Black);
     match mode {
         Mode::Off => return suggestions(a, boards),
         Mode::Capture | Mode::Battle if !bk => (),
-        Mode::Defense if wk && needs_defense(a) => (),
+        Mode::Defense if needs_defense(a) => (),
         Mode::Check | Mode::Mate if bk && !in_check(a, Color::Black) => (),
         Mode::OutOfCheck if wk && in_check(a, Color::White) => return out_of_check_hints(a),
         _ => return Vec::new(),
@@ -1144,6 +1204,226 @@ mod tests {
             assert!(legal.iter().any(|m| m.mv == white.mv));
             assert_eq!(white.mv.to_string(), "d3e5");
         }
+    }
+
+    #[test]
+    fn defense_without_kings_protects_the_rook_and_knight() {
+        let a = from_placement("8/3q4/8/1N3R2/8/2PB4/8/8");
+        for flip in [false, true] {
+            let mut raw = a;
+            if flip {
+                raw.reverse();
+            }
+            let p = Position::read_with(raw, None, Some(flip), true).unwrap();
+            assert_eq!(p.a, a);
+            let hints = suggestions_mode(&p.a, &p.boards, Mode::Defense);
+            assert_eq!(hints.len(), 1);
+            let hint = &hints[0];
+            assert_eq!(hint.plan, [hint.mv]);
+            assert_eq!(hint.mv.to_string(), "d3e4");
+            let defense = moves_free(&a, Color::White, None)
+                .into_iter()
+                .find(|m| m.mv == hint.mv)
+                .unwrap();
+            assert!(!needs_defense(&defense.next));
+        }
+    }
+
+    #[test]
+    fn check_does_not_sacrifice_the_rook() {
+        let a = from_placement("4k3/8/2b5/8/8/8/8/R7");
+        for flip in [false, true] {
+            let mut raw = a;
+            if flip {
+                raw.reverse();
+            }
+            let p = Position::read_with(raw, None, Some(flip), true).unwrap();
+            let hints = suggestions_mode(&p.a, &p.boards, Mode::Check);
+            assert_eq!(hints.len(), 1);
+            assert_eq!(hints[0].plan, ["a1e1".parse::<Move>().unwrap()]);
+        }
+    }
+
+    #[test]
+    fn check_uses_safe_setup_if_both_immediate_checks_lose_the_rook() {
+        // Kxa8 and Bxb1 refute the two immediate checks.
+        let mut a = from_placement("1k6/8/8/8/8/8/2b5/R7");
+        let plan = shortest_plan(&a, Mode::Check).unwrap();
+        assert!(plan.len() > 1);
+        for mv in plan {
+            assert!(!in_check(&a, Color::Black));
+            a = moves_free(&a, Color::White, None)
+                .into_iter()
+                .find(|m| m.mv == mv)
+                .unwrap()
+                .next;
+            assert!(!moves_free(&a, Color::Black, None).iter().any(|m| m.capture));
+        }
+        assert!(in_check(&a, Color::Black));
+    }
+
+    #[test]
+    fn additional_lessons_in_both_orientations() {
+        use Mode::*;
+        for (mode, fen, expected) in [
+            (CheckTwo, "2k5/2pb4/8/2R5/8/8/8/8", "c5a5 a5a8"),
+            (Value, "8/8/2qrbnp1/3P4/8/8/8/8", "d5c6"),
+            (Value, "8/8/4b3/1p6/6r1/8/4Q3/8", "e2e6"),
+            (
+                EnPassant,
+                "rnbqkbnr/ppp1pppp/8/2Pp4/8/8/PP1PPPPP/RNBQKBNR",
+                "c5d6",
+            ),
+            (Setup, "rn4nr/8/8/8/8/8/2NN4/R*4*R", ""),
+            (
+                Castling,
+                "rnbqkbnr/pppppppp/8/8/3P4/1PN1PN2/PBPQBPPP/R3K1R1",
+                "e1c1",
+            ),
+            (
+                Castling,
+                "rn1qkbnr/ppp1pppp/3p4/8/2b5/4PN2/PPPP1PPP/RNBQK2R",
+                "d2d3 e1g1",
+            ),
+            (
+                Castling,
+                "rnbqkbnr/pppppppp/8/8/2B5/4PN2/PPPP1PPP/RNBQK2R",
+                "e1g1",
+            ),
+            (
+                Castling,
+                "rnbqkbnr/pppppppp/8/8/4P3/1PN5/PBPPQPPP/R3KBNR",
+                "e1c1",
+            ),
+            (Stalemate, "k7/8/8/6B1/8/1R6/8/8", "g5e3"),
+            (Stalemate, "8/7p/4N2k/8/8/3N4/8/1K6", "d3f4"),
+        ] {
+            assert_eq!(Mode::from_key(mode.key()), Some(mode));
+            for flip in [false, true] {
+                let mut raw = from_placement(fen);
+                if flip {
+                    raw.reverse();
+                }
+                let p = Position::read_mode(raw, None, Some(flip), mode).unwrap();
+                let mut ctx = Context::default();
+                if mode == EnPassant {
+                    assert!(suggestions_mode(&p.a, &p.boards, mode).is_empty());
+                    let mut before = p.clone();
+                    before.a[11] = b'p';
+                    before.a[27] = b'.';
+                    let im = crate::vision::Image {
+                        w: 0,
+                        h: 0,
+                        pixels: vec![],
+                    };
+                    ctx = Context::observe(mode, &p, Some(&before), &im, Default::default());
+                }
+                let hints = suggestions_context(&p.a, &p.boards, mode, ctx);
+                assert_eq!(hints.len(), 1, "{mode:?}");
+                let plan = &hints[0].plan;
+                if mode == Setup {
+                    assert_eq!(plan.len(), 4);
+                    let mut a = p.a.map(|c| if c == b'*' { b'.' } else { c });
+                    for &mv in plan {
+                        let mut ms = Vec::new();
+                        moves_from(&a, Color::White, None, &mut ms);
+                        a = ms.into_iter().find(|m| m.mv == mv).unwrap().next;
+                    }
+                    assert_eq!(&a[56..], b"RN....NR");
+                } else {
+                    assert_eq!(
+                        plan.iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                        expected
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn en_passant_tracks_four_replies_with_a_selected_pawn() {
+        use crate::vision::{Image, Rect};
+        let r = Rect { x: 0, y: 0, n: 320 };
+        for flip in [false, true] {
+            let mode = Mode::EnPassant;
+            let mut a = from_placement("rnbqkbnr/pppppppp/8/2PPP2P/8/8/PP1P1PP1/RNBQKBNR");
+            let mut old = None;
+            let mut selected = None;
+            for (file, expected) in [(1, "c5b6"), (5, "e5f6"), (2, "d5c6"), (6, "h5g6")] {
+                a[8 + file] = b'.';
+                a[24 + file] = b'p';
+                let mut raw = a;
+                if flip {
+                    raw.reverse();
+                }
+                let p = Position::read_mode(raw, old.as_ref(), Some(flip), mode).unwrap();
+                // The opponent responds before the intermediate frame settles.
+                let mut im = Image {
+                    w: r.n,
+                    h: r.n,
+                    pixels: vec![0; 320 * 320],
+                };
+                for y in 0..320 {
+                    for x in 0..320 {
+                        let j = y / 40 * 8 + x / 40;
+                        im.pixels[y * 320 + x] = if Some(j) == selected {
+                            0x656e3c
+                        } else if j == 8 + file || j == 24 + file {
+                            0xcdd26a
+                        } else if (x / 40 + y / 40) % 2 == 0 {
+                            0xf0d9b5
+                        } else {
+                            0xb58863
+                        };
+                    }
+                }
+                if flip {
+                    im.pixels.reverse();
+                }
+                let ctx = Context::observe(mode, &p, old.as_ref(), &im, r);
+                let hints = suggestions_context(&p.a, &p.boards, mode, ctx);
+                assert_eq!(hints.len(), 1);
+                let mv = hints[0].mv;
+                assert_eq!(mv.to_string(), expected);
+                a[mv.from as usize ^ 56] = b'.';
+                a[24 + file] = b'.';
+                a[16 + file] = b'P';
+                selected = Some(16 + file);
+                old = Some(p);
+            }
+        }
+    }
+
+    #[test]
+    fn special_moves_cannot_expose_the_king() {
+        let a = from_placement("rn1qkbnr/ppp1pppp/3p4/8/2b5/4PN2/PPPP1PPP/RNBQK2R");
+        let p = exercises::plan(&a, Mode::Castling, Context::default()).unwrap();
+        assert_eq!(p.len(), 2);
+        assert_eq!(p[1].to_string(), "e1g1");
+        let a = from_placement("k7/8/8/r1Pp3K/8/8/8/8");
+        assert!(exercises::plan(
+            &a,
+            Mode::EnPassant,
+            Context {
+                double_step: Some(27),
+                ..Default::default()
+            }
+        )
+        .is_none());
+        let a = from_placement("4k3/8/8/2Pp2pP/8/8/8/4K3");
+        let p = exercises::plan(
+            &a,
+            Mode::EnPassant,
+            Context {
+                double_step: Some(30),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(p[0].to_string(), "h5g6");
     }
 
     #[test]

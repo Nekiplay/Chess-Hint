@@ -286,7 +286,15 @@ impl Image {
         cells: &crate::position::Cells,
         flip: bool,
     ) -> Option<cozy_chess::Color> {
-        use cozy_chess::Color;
+        let (_, to) = self.pawn_step(r, cells, flip)?;
+        Some(if cells[to] == b'p' {
+            cozy_chess::Color::White
+        } else {
+            cozy_chess::Color::Black
+        })
+    }
+
+    fn marked_squares(&self, r: Rect, flip: bool) -> Option<[bool; 64]> {
         if !self.valid(r) {
             return None;
         }
@@ -317,7 +325,37 @@ impl Image {
                 }
             }
         }
-        let mut marked = (0..64).filter(|&i| votes[i] >= 4);
+        Some(votes.map(|count| count >= 4))
+    }
+
+    // In the en passant lesson a selection can mark additional cells.
+    // Accept only one complete black double step, never a lone highlight.
+    pub fn black_double_step(
+        &self,
+        r: Rect,
+        cells: &crate::position::Cells,
+        flip: bool,
+    ) -> Option<usize> {
+        let marked = self.marked_squares(r, flip)?;
+        let mut candidates = (8..16).filter(|&i| {
+            marked[i]
+                && marked[i + 16]
+                && cells[i] == b'.'
+                && cells[i + 8] == b'.'
+                && cells[i + 16] == b'p'
+        });
+        let from = candidates.next()?;
+        candidates.next().is_none().then_some(from + 16)
+    }
+
+    fn pawn_step(
+        &self,
+        r: Rect,
+        cells: &crate::position::Cells,
+        flip: bool,
+    ) -> Option<(usize, usize)> {
+        let squares = self.marked_squares(r, flip)?;
+        let mut marked = (0..64).filter(|&i| squares[i]);
         let (mut from, mut to) = (marked.next()?, marked.next()?);
         if marked.next().is_some() {
             return None;
@@ -332,18 +370,22 @@ impl Image {
             b'p' if to == from + 8
                 || (from / 8 == 1 && to == from + 16 && cells[from + 8] == b'.') =>
             {
-                Some(Color::White)
+                Some((from, to))
             }
             b'P' if from == to + 8
                 || (from / 8 == 6 && from == to + 16 && cells[from - 8] == b'.') =>
             {
-                Some(Color::Black)
+                Some((from, to))
             }
             _ => None,
         }
     }
 
     pub fn read(&self, r: Rect) -> Option<[u8; 64]> {
+        self.read_pieces(r, false)
+    }
+
+    pub(crate) fn read_pieces(&self, r: Rect, lichess: bool) -> Option<[u8; 64]> {
         if self.score(r) < 47 {
             return None;
         }
@@ -365,6 +407,18 @@ impl Image {
                         r.x + ((i as i32 % 8 * 64 + 2 * x + 1) * r.n) / 512,
                         r.y + ((i as i32 / 8 * 64 + 2 * y + 1) * r.n) / 512,
                     );
+                    // Lichess tints the whole selected square olive. Keep the
+                    // neutral piece pixels and restore the dark tile beneath it.
+                    let [b, g, red, _] = v.to_le_bytes();
+                    let v = if lichess
+                        && (75..125).contains(&red)
+                        && red.abs_diff(g) < 15
+                        && g.saturating_sub(b) > 40
+                    {
+                        0xffb58863
+                    } else {
+                        v
+                    };
                     let lum = gray(v);
                     if (7..25).contains(&x) && (6..26).contains(&y) {
                         low = low.min(lum);
@@ -397,6 +451,11 @@ impl Image {
                         f[j + 1] += (lum - 165).clamp(0, 85) as f32 / 340.;
                     }
                 }
+            }
+            // Lichess arrows and rings can have high contrast but lack
+            // the neutral black or white interior of a chess piece.
+            if lichess && core < 23 {
+                continue;
             }
             if rim_max - rim_min < 24 || (core < 23 && high - low < 48) {
                 continue;
@@ -615,6 +674,26 @@ mod tests {
             }
         }
         assert_eq!(im.read(r), Some([b'.'; 64]));
+    }
+
+    #[test]
+    fn selected_lichess_square_does_not_hide_the_board() {
+        let r = Rect { x: 0, y: 0, n: 320 };
+        let mut im = Image {
+            w: r.n,
+            h: r.n,
+            pixels: vec![0; 320 * 320],
+        };
+        draw(&mut im, r, false);
+        for y in 80..120 {
+            for x in 40..80 {
+                im.pixels[y * 320 + x] = 0x656e3c;
+            }
+        }
+        for _ in 0..2 {
+            assert_eq!(im.read_pieces(r, true), Some([b'.'; 64]));
+            im.pixels.reverse();
+        }
     }
 
     #[test]

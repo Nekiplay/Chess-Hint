@@ -249,6 +249,33 @@ impl Position {
         Self::read_with(raw, old, forced, true)
     }
 
+    pub fn read_mode(
+        raw: Cells,
+        old: Option<&Self>,
+        forced: Option<bool>,
+        mode: crate::learn::Mode,
+    ) -> Option<Self> {
+        if mode.exercise().is_none() {
+            return Self::read_with(raw, old, forced, mode != crate::learn::Mode::Off);
+        }
+        // Some lessons have both kings, others have starred squares or
+        // consecutive white moves. Never infer the turn from game history here.
+        let flip = forced.unwrap_or_else(|| old.is_some_and(|p| p.flip));
+        let mut a = raw;
+        if flip {
+            a.reverse();
+        }
+        if !a.iter().any(u8::is_ascii_uppercase) || !a.iter().all(|c| b".*PNBRQKpnbrqk".contains(c))
+        {
+            return None;
+        }
+        Some(Self {
+            a,
+            flip,
+            boards: vec![crate::learn::board(&a, Color::White)?],
+        })
+    }
+
     pub fn read_with(
         raw: Cells,
         old: Option<&Self>,

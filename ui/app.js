@@ -57,6 +57,12 @@ function labels() {
     learnCheck: tr("Шах", "Check"),
     learnOutOfCheck: tr("Выход из шаха", "Out of check"),
     learnMate: tr("Мат", "Mate"),
+    learnSetup: tr("Расстановка фигур", "Piece placement"),
+    learnCastling: tr("Рокировка", "Castling"),
+    learnEnPassant: tr("Взятие на проходе", "En passant"),
+    learnStalemate: tr("Пат", "Stalemate"),
+    learnValue: tr("Ценность фигур", "Piece value"),
+    learnCheckTwo: tr("Шах в два хода", "Check in two"),
     tip: tr(
       "Нажмите поле и введите сочетание клавиш. Изменения сохраняются автоматически.",
       "Select a field and press a shortcut. Preferences are saved automatically.",
