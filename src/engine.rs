@@ -100,18 +100,49 @@ impl Engine {
     }
 
     pub fn suggest(&mut self, b: &Board, training: bool) -> io::Result<Option<Hint>> {
+        self.search(b, training, 110, || false)
+    }
+
+    pub fn refine(
+        &mut self,
+        b: &Board,
+        cancelled: impl FnMut() -> bool,
+    ) -> io::Result<Option<Hint>> {
+        self.search(b, false, 850, cancelled)
+    }
+
+    fn search(
+        &mut self,
+        b: &Board,
+        training: bool,
+        millis: u32,
+        mut cancelled: impl FnMut() -> bool,
+    ) -> io::Result<Option<Hint>> {
         if b.status() != GameStatus::Ongoing {
             return Ok(None);
         }
         let early = b.fullmove_number() <= 5;
         let n = 4;
         self.send(&format!(
-            "setoption name MultiPV value {n}\nposition fen {b}\ngo movetime 110"
+            "setoption name MultiPV value {n}\nposition fen {b}\ngo movetime {millis}"
         ))?;
+        let mut stopped = false;
         let mut answers = [None; 4];
         let mut options: [Option<(i32, Move)>; 4] = [None; 4];
         loop {
             let l = self.line()?;
+            // Drain through bestmove after stop so the next position never
+            // consumes a line belonging to the cancelled search.
+            if stopped || cancelled() {
+                if l.starts_with("bestmove ") {
+                    return Ok(None);
+                }
+                if !stopped {
+                    self.send("stop")?;
+                    stopped = true;
+                }
+                continue;
+            }
             let a: Vec<_> = l.split_whitespace().collect();
             let get = |key: &str| {
                 a.iter()
@@ -173,7 +204,7 @@ impl Engine {
                         return Ok(Some(Hint {
                             ranked,
                             reply: idx.and_then(|i| answers[i]),
-                            score: options[0].map(|p| p.0),
+                            score: idx.and_then(|i| options[i]).map(|p| p.0),
                             side: b.side_to_move(),
                             mv: chosen.parse::<Move>().unwrap(),
                             plan: Vec::new(),
@@ -247,4 +278,20 @@ fn uci() {
     let forced: Board = "7k/8/5K1R/8/8/8/8/8 b - - 0 1".parse().unwrap();
     let hint = e.suggest(&forced, false).unwrap().unwrap();
     assert_eq!(hint.ranked, vec!["h8g8".parse::<Move>().unwrap()]);
+}
+
+#[test]
+#[ignore = "set STOCKFISH to a local UCI executable"]
+fn refine_tactical_capture() {
+    let mut engine = Engine::start(Path::new(&std::env::var("STOCKFISH").unwrap())).unwrap();
+    let b: Board = "7r/1q3k1p/p2p1ppQ/2rRp3/4P1P1/5P2/P7/K2R4 w - - 0 1"
+        .parse()
+        .unwrap();
+    assert!(engine.refine(&Board::default(), || true).unwrap().is_none());
+    let fast = engine.suggest(&b, false).unwrap().unwrap();
+    assert!(b.is_legal(fast.mv));
+    let hint = engine.refine(&b, || false).unwrap().unwrap();
+    assert_eq!(hint.mv.to_string(), "d5c5");
+    assert_eq!(hint.ranked[0], hint.mv);
+    assert!(b.is_legal(hint.mv));
 }

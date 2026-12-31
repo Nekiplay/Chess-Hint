@@ -75,9 +75,10 @@ fn engine_path() -> Option<PathBuf> {
     }
     Some(path)
 }
-fn worker(rx: Receiver<Job>, tx: Sender<(u64, Result<Vec<Hint>, String>)>) {
+fn worker(rx: Receiver<Job>, tx: Sender<(u64, bool, Result<Vec<Hint>, String>)>) {
     let mut engine = engine_path().and_then(|path| Engine::start(&path).ok());
-    while let Ok(mut job) = rx.recv() {
+    let mut pending = None;
+    while let Some(mut job) = pending.take().or_else(|| rx.recv().ok()) {
         for newer in rx.try_iter() {
             // Speculative analysis must never displace a confirmed request.
             if newer.key.is_some() || job.key.is_none() {
@@ -88,6 +89,7 @@ fn worker(rx: Receiver<Job>, tx: Sender<(u64, Result<Vec<Hint>, String>)>) {
             if let Some(key) = job.key {
                 let _ = tx.send((
                     key,
+                    false,
                     Ok(crate::learn::suggestions_context(
                         &learn,
                         &job.boards,
@@ -103,7 +105,11 @@ fn worker(rx: Receiver<Job>, tx: Sender<(u64, Result<Vec<Hint>, String>)>) {
         }
         let Some(e) = engine.as_mut() else {
             if let Some(key) = job.key {
-                let _ = tx.send((key, Err("Не удалось запустить встроенный Stockfish".into())));
+                let _ = tx.send((
+                    key,
+                    false,
+                    Err("Не удалось запустить встроенный Stockfish".into()),
+                ));
             }
             continue;
         };
@@ -113,12 +119,40 @@ fn worker(rx: Receiver<Job>, tx: Sender<(u64, Result<Vec<Hint>, String>)>) {
             }
             continue;
         };
-        let result = e.suggestions(&job.boards, job.training).map_err(|_| {
-            engine = None;
-            "Ошибка Stockfish".to_owned()
-        });
-        if tx.send((key, result)).is_err() {
+        let result = e.suggestions(&job.boards, job.training);
+        let failed = result.is_err();
+        let refine = !job.training
+            && job.boards.len() == 1
+            && result
+                .as_ref()
+                .is_ok_and(|h| h.first().is_some_and(|hint| hint.ranked.len() > 1));
+        if tx
+            .send((
+                key,
+                refine,
+                result.map_err(|_| "Ошибка Stockfish".to_owned()),
+            ))
+            .is_err()
+        {
             return;
+        }
+        if failed {
+            engine = None;
+            continue;
+        }
+        if refine {
+            match e.refine(&job.boards[0], || {
+                pending = rx.try_recv().ok();
+                pending.is_some()
+            }) {
+                Ok(Some(hint)) => {
+                    if tx.send((key, false, Ok(vec![hint]))).is_err() {
+                        return;
+                    }
+                }
+                Ok(None) => (),
+                Err(_) => engine = None,
+            }
         }
     }
 }
@@ -314,11 +348,13 @@ fn track(shared: Shared, commands: Receiver<Action>) {
         if !recovery.host.is_null() && unsafe { IsWindow(recovery.host) == 0 } {
             recovery.host = null_mut();
         }
-        for (id, result) in ready.take().into_iter().chain(answers.try_iter()) {
+        for (id, quick, result) in ready.take().into_iter().chain(answers.try_iter()) {
             if id == key {
                 match result {
                     Ok(h) => {
-                        s.status = if h.is_empty()
+                        s.status = if quick {
+                            "Быстрая оценка".into()
+                        } else if h.is_empty()
                             && (s.mode.exercise().is_some()
                                 || s.pos.as_ref().is_some_and(|p| p.is_learn()))
                         {
