@@ -203,7 +203,12 @@ fn play_once(s: &Scene, req: &Play, host: HWND) -> bool {
     if view != p.a {
         return false;
     }
-    let points = [req.mv.from, req.mv.to].map(|sq| square_center(r, s.style, p.flip, sq));
+    let [Some(from), Some(to)] =
+        [req.mv.from, req.mv.to].map(|sq| crate::motion::click_point(r, s.style, p.flip, sq))
+    else {
+        return false;
+    };
+    let points = [from, to];
     unsafe {
         let focused = |(x, y)| {
             GetForegroundWindow() == host

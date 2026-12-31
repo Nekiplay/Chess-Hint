@@ -48,3 +48,63 @@ fn glides_vary_and_land_exactly() {
         assert!((1..=g.millis).all(|t| g.at(t).0 >= g.at(t - 1).0));
     }
 }
+
+use crate::{perspective::Style, vision::Rect};
+use cozy_chess::Square;
+
+pub fn click_point(r: Rect, style: Option<Style>, flip: bool, sq: Square) -> Option<Point> {
+    aim(r, style, flip, sq, RandomState::new().hash_one(sq))
+}
+
+fn aim(r: Rect, style: Option<Style>, flip: bool, sq: Square, seed: u64) -> Option<Point> {
+    let i = (sq as i32) ^ if flip { 7 } else { 56 };
+    // Sample an ellipse in board coordinates before projecting into screen space.
+    let angle = (seed as u32 as f32) * std::f32::consts::TAU / u32::MAX as f32;
+    let radius = (0.09 + 0.91 * ((seed >> 32) as f32 / u32::MAX as f32)).sqrt();
+    let u = ((i % 8) as f32 + 0.5 + 0.18 * radius * angle.cos()) / 8.;
+    let v = ((i / 8) as f32 + 0.5 + 0.22 * radius * angle.sin()) / 8.;
+    let (dx, dy) = match style {
+        Some(t) => t.point(r.n, u, v),
+        None => (
+            (u * r.n as f32).round() as i32,
+            (v * r.n as f32).round() as i32,
+        ),
+    };
+    let (x, y) = (r.x + dx, r.y + dy);
+    let hit = match style {
+        Some(t) => t.square(r, x, y, flip),
+        None => r.square(x, y, flip),
+    };
+    (hit == Some(sq)).then_some((x, y))
+}
+
+#[test]
+fn aim_stays_inside_target() {
+    let r = Rect {
+        x: -850,
+        y: 60,
+        n: 800,
+    };
+    for style in [
+        None,
+        Some(Style::Marble),
+        Some(Style::Slate),
+        Some(Style::Lichess),
+    ] {
+        for flip in [false, true] {
+            for sq in Square::ALL {
+                let mut points = std::collections::HashSet::new();
+                for seed in [
+                    0,
+                    0xffffffff00000000,
+                    0xffffffff40000000,
+                    0xffffffff80000000,
+                    0xffffffffc0000000,
+                ] {
+                    points.insert(aim(r, style, flip, sq, seed).unwrap());
+                }
+                assert_eq!(points.len(), 5);
+            }
+        }
+    }
+}
