@@ -71,6 +71,18 @@ impl Engine {
         self.rand = self.rand.wrapping_mul(6364136223846793005).wrapping_add(1);
         self.rand >> 32
     }
+    // Publish both potential turns together. Training randomization must not
+    // displace either side's top move when the turn is unknown.
+    pub fn suggestions(&mut self, boards: &[Board], training: bool) -> io::Result<Vec<Hint>> {
+        let mut hints = Vec::new();
+        for board in boards {
+            if let Some(hint) = self.suggest(board, training && boards.len() == 1)? {
+                hints.push(hint);
+            }
+        }
+        Ok(hints)
+    }
+
     pub fn suggest(&mut self, b: &Board, training: bool) -> io::Result<Option<Hint>> {
         if b.status() != GameStatus::Ongoing {
             return Ok(None);
@@ -189,6 +201,18 @@ fn uci() {
             assert_eq!(hint.ranked[0], hint.mv);
         }
         assert!(hint.ranked.contains(&hint.mv));
+    }
+    let game: Board = "r3k1n1/pp1n1p1r/3p4/1PpPp1Pp/4P3/R1N5/1PP1N1PP/2BQK2R w - - 0 14"
+        .parse()
+        .unwrap();
+    let unknown =
+        crate::position::Position::read(crate::position::cells(&game), None, None).unwrap();
+    let hints = e.suggestions(&unknown.boards, true).unwrap();
+    assert_eq!(hints.len(), 2);
+    for (hint, side) in hints.iter().zip([Color::White, Color::Black]) {
+        assert_eq!(hint.side, side);
+        assert_eq!(hint.ranked[0], hint.mv);
+        assert!(unknown.boards[side as usize].is_legal(hint.mv));
     }
     let forced: Board = "7k/8/5K1R/8/8/8/8/8 b - - 0 1".parse().unwrap();
     let hint = e.suggest(&forced, false).unwrap().unwrap();

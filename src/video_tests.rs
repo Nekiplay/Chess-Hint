@@ -9,6 +9,7 @@ fn video_tracking() {
     for (name, style, plies) in [("marble", Marble, 26), ("slate", Slate, 50)] {
         let mut board = Board::default();
         let mut previous = None;
+        let mut before_gap = None;
         let labels = fs::read_to_string(root.join(format!("{name}.txt"))).unwrap();
         assert_eq!(labels.lines().count(), plies + 1);
         for (i, line) in labels.lines().enumerate() {
@@ -66,6 +67,17 @@ fn video_tracking() {
                         eprintln!("{tag}: occupancy mismatch {wrong:?}");
                         failed += 1;
                     }
+                    if style == Marble && i == 26 {
+                        // Lose the frames for ...h5 and g5; the rook then refills h7.
+                        let resumed = style
+                            .read(&im, before_gap.as_ref(), None)
+                            .and_then(|a| Position::read(a, before_gap.as_ref(), None));
+                        assert_eq!(
+                            resumed.map(|p| p.boards),
+                            Some(vec![board.clone()]),
+                            "{tag}"
+                        );
+                    }
                     let a = style.read(&im, previous.as_ref(), None)?;
                     Position::read(a, previous.as_ref(), None)
                 });
@@ -73,6 +85,9 @@ fn video_tracking() {
                 .as_ref()
                 .is_some_and(|p| !p.flip && p.a == cells(&board) && p.boards == [board.clone()])
             {
+                if style == Marble && i == 23 {
+                    before_gap = tracked.clone();
+                }
                 previous = tracked;
             } else {
                 eprintln!("FAIL {tag}: missing board or incorrect position");

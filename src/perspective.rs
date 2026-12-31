@@ -660,40 +660,36 @@ fn resolve(obs: [i8; 64], old: Option<&Position>, seed: Option<&Board>) -> Optio
             let mut answer = None;
             let mut conflict = false;
             for b in &p.boards {
-                b.generate_moves(|moves| {
-                    for m in moves {
-                        let mask = if p.flip { 7 } else { 56 };
-                        if obs[m.from as usize ^ mask] != 0 {
-                            continue;
+                match crate::position::recover_gap(b, obs, p.flip, 2) {
+                    Ok(Some(next)) => {
+                        let mut a = cells(&next);
+                        if p.flip {
+                            a.reverse();
                         }
-                        let mut c = b.clone();
-                        c.play_unchecked(m);
-                        c.generate_moves(|replies| {
-                            for reply in replies {
-                                if obs[reply.from as usize ^ mask] != 0 {
-                                    continue;
-                                }
-                                let mut next = c.clone();
-                                next.play_unchecked(reply);
-                                let mut a = cells(&next);
-                                if p.flip {
-                                    a.reverse()
-                                }
-                                if a.map(side) == obs {
-                                    if answer.is_some_and(|v| v != a) {
-                                        conflict = true;
-                                        return true;
-                                    }
-                                    answer = Some(a);
-                                }
-                            }
-                            false
-                        });
+                        if answer.is_some_and(|prior| prior != a) {
+                            conflict = true;
+                        }
+                        answer = Some(a);
                     }
-                    conflict
-                });
+                    Ok(None) => {}
+                    Err(()) => conflict = true,
+                }
             }
-            if !conflict && answer.is_some() {
+            if conflict {
+                return None;
+            }
+            if answer.is_none() && error >= 2 {
+                if let [b] = p.boards.as_slice() {
+                    if let Some(next) = crate::position::recover_gap(b, obs, p.flip, 3).ok()? {
+                        let mut a = cells(&next);
+                        if p.flip {
+                            a.reverse();
+                        }
+                        return Some(a);
+                    }
+                }
+            }
+            if answer.is_some() {
                 return answer;
             }
         }
@@ -2064,4 +2060,40 @@ fn pale_marble_opening_in_both_orientations() {
         assert_eq!(Marble.color_bases(&im), expected.map(side));
         assert_eq!(Marble.read(&im, None, None), Some(expected));
     }
+}
+
+#[test]
+fn recover_refilled_origin_in_both_orientations() {
+    let mut b: Board = "r3k1nr/pp1n1p1p/3p4/1PpPp3/4P1P1/R1N5/1PP1N1PP/2BQK2R b Kkq - 2 12"
+        .parse()
+        .unwrap();
+    let before = b.clone();
+    for m in ["h7h5", "g4g5", "h8h7"] {
+        b.play(m.parse().unwrap());
+    }
+    for flip in [false, true] {
+        let old = Position {
+            a: cells(&before),
+            flip,
+            boards: vec![before.clone()],
+        };
+        let mut raw = cells(&b);
+        if flip {
+            raw.reverse();
+        }
+        let seen = resolve(raw.map(side), Some(&old), None).unwrap();
+        assert_eq!(seen, raw);
+        let p = Position::read(seen, Some(&old), None).unwrap();
+        assert_eq!(p.boards, vec![b.clone()]);
+        assert_eq!(p.flip, flip);
+    }
+}
+
+#[test]
+fn gap_does_not_guess_a_promotion() {
+    let b: Board = "7k/P7/8/8/8/8/8/2K5 w - - 0 1".parse().unwrap();
+    let mut after = b.clone();
+    after.play("a7a8q".parse().unwrap());
+    after.play("h8g7".parse().unwrap());
+    assert!(crate::position::recover_gap(&b, cells(&after).map(side), false, 2).is_err());
 }

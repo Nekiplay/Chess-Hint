@@ -48,6 +48,74 @@ fn successors(b: &Board) -> Vec<Board> {
     });
     out
 }
+// Look for a unique legal continuation after missed frames. A square vacated
+// earlier may be occupied again, so prune by colour counts, not move origins.
+pub(crate) fn recover_gap(
+    board: &Board,
+    view: [i8; 64],
+    flip: bool,
+    plies: u32,
+) -> Result<Option<Board>, ()> {
+    fn visit(
+        b: &Board,
+        target: [BitBoard; 2],
+        left: u32,
+        answer: &mut Option<Board>,
+        budget: &mut usize,
+    ) -> bool {
+        if *budget == 0 {
+            return true;
+        }
+        *budget -= 1;
+        if left == 0 {
+            if b.colors(Color::White) == target[0] && b.colors(Color::Black) == target[1] {
+                if answer.as_ref().is_some_and(|prev| prev != b) {
+                    return true;
+                }
+                *answer = Some(b.clone());
+            }
+            return false;
+        }
+        for color in [Color::White, Color::Black] {
+            let have = b.colors(color);
+            let want = target[color as usize];
+            let turns = (left + u32::from(color == b.side_to_move())) / 2;
+            let rights = b.castle_rights(color);
+            let castle = turns > 0 && (rights.short.is_some() || rights.long.is_some());
+            if have.len() < want.len()
+                || have.len() - want.len() > left - turns
+                || (want & !have).len() > turns + u32::from(castle)
+            {
+                return false;
+            }
+        }
+        b.generate_moves(|moves| {
+            for m in moves {
+                let mut next = b.clone();
+                next.play_unchecked(m);
+                if visit(&next, target, left - 1, answer, budget) {
+                    return true;
+                }
+            }
+            false
+        })
+    }
+    let mut target = [BitBoard::EMPTY; 2];
+    for (i, c) in view.into_iter().enumerate() {
+        if c != 0 {
+            target[usize::from(c < 0)] |= Square::index(i ^ if flip { 7 } else { 56 }).bitboard();
+        }
+    }
+    let mut answer = None;
+    // Ambiguity and exhausted budget both invalidate any partial result.
+    let mut budget = 16000;
+    if visit(board, target, plies, &mut answer, &mut budget) {
+        Err(())
+    } else {
+        Ok(answer)
+    }
+}
+
 fn follow(boards: &[Board], a: &Cells) -> Option<Board> {
     let mut children = Vec::new();
     for b in boards {
@@ -103,7 +171,20 @@ impl Position {
                 return Some(prev.clone());
             }
             if forced.is_none_or(|f| f == prev.flip) {
-                if let Some(b) = follow(&prev.boards, &view) {
+                if let Some(b) = follow(&prev.boards, &view).or_else(|| {
+                    let [b] = prev.boards.as_slice() else {
+                        return None;
+                    };
+                    let obs = view.map(|c| match c {
+                        b'.' => 0,
+                        b'A'..=b'Z' => 1,
+                        _ => -1,
+                    });
+                    recover_gap(b, obs, false, 3)
+                        .ok()
+                        .flatten()
+                        .filter(|next| cells(next) == view)
+                }) {
                     return Some(Self {
                         a: view,
                         flip: prev.flip,

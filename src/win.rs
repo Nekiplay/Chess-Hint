@@ -86,20 +86,12 @@ fn worker(rx: Receiver<Job>, tx: Sender<(u64, Result<Vec<Hint>, String>)>) {
             ));
             continue;
         };
-        let mut hints = Vec::new();
-        for b in &job.boards {
-            match e.suggest(b, job.training) {
-                Ok(Some(h)) => hints.push(h),
-                Ok(None) => {}
-                Err(_) => {
-                    engine = None;
-                    let _ = tx.send((job.key, Err("Ошибка Stockfish".into())));
-                    break;
-                }
-            }
-            if tx.send((job.key, Ok(hints.clone()))).is_err() {
-                return;
-            }
+        let result = e.suggestions(&job.boards, job.training).map_err(|_| {
+            engine = None;
+            "Ошибка Stockfish".to_owned()
+        });
+        if tx.send((job.key, result)).is_err() {
+            return;
         }
     }
 }
@@ -383,7 +375,12 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                         || ((area != s.area || next != s.style) && !jitter && !retain)
                     {
                         if requested.is_some() || !area.near(s.area) {
-                            if requested.is_some() {
+                            let same_board = next.is_some()
+                                && next == s.style
+                                && area.near(s.area)
+                                && !recovery.host.is_null()
+                                && recovery.host == owner(area, next);
+                            if requested.is_some() && !same_board {
                                 recovery = Recovery::default();
                                 s.pos = None;
                                 s.hints.clear();
@@ -727,7 +724,7 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
             }
             SelectObject(dc, old_brush);
         }
-        let limit = if p.boards.len() == 1 { 4 } else { 2 };
+        let limit = if p.boards.len() == 1 { 4 } else { 1 };
         let mut badges = Vec::new();
         for hint in &s.hints {
             let moves = hint
@@ -905,7 +902,7 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
             );
         }
         if let Some(h) = s.hints.first() {
-            if let Some(cp) = h.score {
+            if let Some(cp) = h.score.filter(|_| p.boards.len() == 1) {
                 label.push_str(&format!(
                     "  {:+.2}",
                     (if h.side == Color::White { cp } else { -cp }) as f32 / 100.
@@ -913,11 +910,17 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
             }
             for hint in &s.hints {
                 if p.boards.len() > 1 {
-                    label.push_str(if hint.side == Color::White {
-                        "  Б"
+                    let side = if hint.side == Color::White {
+                        "Белые"
                     } else {
-                        "  Ч"
-                    });
+                        "Чёрные"
+                    };
+                    label.push_str(&format!(
+                        "  {side} {}{}",
+                        hint.mv,
+                        if s.stale { "?" } else { "" }
+                    ));
+                    continue;
                 }
                 for (i, m) in hint.ranked.iter().take(limit).enumerate() {
                     label.push_str(&format!("  {}.{}", i + 1, m));
