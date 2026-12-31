@@ -1,0 +1,660 @@
+// Lichess Learn / antichess positions with missing kings and immobile stars.
+use crate::{
+    engine::Hint,
+    position::{placement, Cells},
+};
+use cozy_chess::{Board, Color, Move, Piece, Square};
+
+fn piece(c: u8) -> Option<(Color, Piece)> {
+    let white = c.is_ascii_uppercase();
+    let role = match c.to_ascii_lowercase() {
+        b'p' => Piece::Pawn,
+        b'n' => Piece::Knight,
+        b'b' => Piece::Bishop,
+        b'r' => Piece::Rook,
+        b'q' => Piece::Queen,
+        b'k' => Piece::King,
+        _ => return None,
+    };
+    Some((if white { Color::White } else { Color::Black }, role))
+}
+
+pub fn is_learn(a: &Cells) -> bool {
+    let (mut wk, mut bk, mut pieces, mut stars) = (0, 0, 0, false);
+    for &c in a {
+        if c == b'.' {
+            continue;
+        }
+        if c == b'*' {
+            stars = true;
+            continue;
+        }
+        if !b"PNBRQKpnbrqk".contains(&c) {
+            return false;
+        }
+        pieces += 1;
+        if c == b'K' {
+            wk += 1;
+        } else if c == b'k' {
+            bk += 1;
+        }
+    }
+    stars || (pieces > 0 && pieces <= 16 && (wk != 1 || bk != 1))
+}
+
+pub fn is_own(c: u8, side: Color) -> bool {
+    piece(c).is_some_and(|(col, _)| col == side)
+}
+
+pub fn is_enemy(c: u8, side: Color) -> bool {
+    piece(c).is_some_and(|(col, _)| col != side) || (c == b'*' && side == Color::White)
+}
+
+#[derive(Clone, Debug)]
+pub struct Generated {
+    pub mv: Move,
+    pub capture: bool,
+    pub star: bool,
+    pub next: Cells,
+}
+
+fn square(i: usize) -> Square {
+    Square::index(i ^ 56)
+}
+
+fn push_move(
+    a: &Cells,
+    out: &mut Vec<Generated>,
+    from: usize,
+    to: usize,
+    promotion: Option<Piece>,
+    capture: bool,
+    star: bool,
+) {
+    let mut next = *a;
+    let moved = next[from].to_ascii_lowercase();
+    let mut placed = match promotion {
+        Some(Piece::Knight) => b'n',
+        Some(Piece::Bishop) => b'b',
+        Some(Piece::Rook) => b'r',
+        Some(Piece::Queen) => b'q',
+        _ => moved,
+    };
+    if next[from].is_ascii_uppercase() {
+        placed = placed.to_ascii_uppercase();
+    }
+    next[from] = b'.';
+    next[to] = placed;
+    out.push(Generated {
+        mv: Move {
+            from: square(from),
+            to: square(to),
+            promotion,
+        },
+        capture,
+        star,
+        next,
+    });
+}
+
+fn line_moves(a: &Cells, out: &mut Vec<Generated>, from: usize, side: Color) {
+    let (i, j) = ((from / 8) as i32, (from % 8) as i32);
+    let role = piece(a[from]).map(|v| v.1);
+    let dirs: &[(i32, i32)] = match role {
+        Some(Piece::Bishop) => &[(-1, -1), (-1, 1), (1, -1), (1, 1)],
+        Some(Piece::Rook) => &[(-1, 0), (1, 0), (0, -1), (0, 1)],
+        Some(Piece::Queen) => &[
+            (-1, -1),
+            (-1, 1),
+            (1, -1),
+            (1, 1),
+            (-1, 0),
+            (1, 0),
+            (0, -1),
+            (0, 1),
+        ],
+        _ => return,
+    };
+    for &(di, dj) in dirs {
+        let (mut ni, mut nj) = (i + di, j + dj);
+        while (0..8).contains(&ni) && (0..8).contains(&nj) {
+            let to = (ni * 8 + nj) as usize;
+            let c = a[to];
+            if c == b'.' {
+                push_move(a, out, from, to, None, false, false);
+            } else {
+                if is_enemy(c, side) {
+                    push_move(a, out, from, to, None, true, c == b'*');
+                }
+                break;
+            }
+            ni += di;
+            nj += dj;
+        }
+    }
+}
+
+fn promotions(row: usize, promo_row: usize) -> &'static [Option<Piece>] {
+    if row == promo_row {
+        &[
+            Some(Piece::Queen),
+            Some(Piece::Rook),
+            Some(Piece::Bishop),
+            Some(Piece::Knight),
+        ]
+    } else {
+        &[None]
+    }
+}
+
+fn moves_from(a: &Cells, side: Color, only: Option<usize>, out: &mut Vec<Generated>) {
+    for from in 0..64 {
+        if only.is_some_and(|o| o != from) {
+            continue;
+        }
+        let c = a[from];
+        if !is_own(c, side) {
+            continue;
+        }
+        let Some((_, role)) = piece(c) else {
+            continue;
+        };
+        let (i, j) = ((from / 8) as i32, (from % 8) as i32);
+        match role {
+            Piece::Pawn => {
+                let dir = if side == Color::White { -1 } else { 1 };
+                let start_row = if side == Color::White { 6 } else { 1 };
+                let promo_row = if side == Color::White { 0 } else { 7 };
+                let ni = i + dir;
+                if (0..8).contains(&ni) {
+                    let to = (ni * 8 + j) as usize;
+                    if a[to] == b'.' {
+                        for &p in promotions(ni as usize, promo_row) {
+                            push_move(a, out, from, to, p, false, false);
+                        }
+                        let ni2 = i + 2 * dir;
+                        if i as usize == start_row && a[(ni2 * 8 + j) as usize] == b'.' {
+                            let to2 = (ni2 * 8 + j) as usize;
+                            push_move(a, out, from, to2, None, false, false);
+                        }
+                    }
+                }
+                for dj in [-1, 1] {
+                    let (ni, nj) = (i + dir, j + dj);
+                    if !(0..8).contains(&ni) || !(0..8).contains(&nj) {
+                        continue;
+                    }
+                    let to = (ni * 8 + nj) as usize;
+                    let target = a[to];
+                    if is_enemy(target, side) {
+                        for &p in promotions(ni as usize, promo_row) {
+                            push_move(a, out, from, to, p, true, target == b'*');
+                        }
+                    }
+                }
+            }
+            Piece::Knight => {
+                for (di, dj) in [
+                    (-2, -1),
+                    (-2, 1),
+                    (-1, -2),
+                    (-1, 2),
+                    (1, -2),
+                    (1, 2),
+                    (2, -1),
+                    (2, 1),
+                ] {
+                    let (ni, nj) = (i + di, j + dj);
+                    if !(0..8).contains(&ni) || !(0..8).contains(&nj) {
+                        continue;
+                    }
+                    let to = (ni * 8 + nj) as usize;
+                    let target = a[to];
+                    if target == b'.' || is_enemy(target, side) {
+                        push_move(a, out, from, to, None, target != b'.', target == b'*');
+                    }
+                }
+            }
+            Piece::King => {
+                for di in -1..=1 {
+                    for dj in -1..=1 {
+                        if di == 0 && dj == 0 {
+                            continue;
+                        }
+                        let (ni, nj) = (i + di, j + dj);
+                        if !(0..8).contains(&ni) || !(0..8).contains(&nj) {
+                            continue;
+                        }
+                        let to = (ni * 8 + nj) as usize;
+                        let target = a[to];
+                        if target == b'.' || is_enemy(target, side) {
+                            push_move(a, out, from, to, None, target != b'.', target == b'*');
+                        }
+                    }
+                }
+            }
+            Piece::Bishop | Piece::Rook | Piece::Queen => line_moves(a, out, from, side),
+        }
+    }
+}
+
+pub fn moves_for(a: &Cells, side: Color, only: Option<usize>) -> Vec<Generated> {
+    let mut out = Vec::new();
+    if !is_learn(a) {
+        return out;
+    }
+    moves_from(a, side, only, &mut out);
+    if only.is_none() && out.iter().any(|m| m.capture) {
+        out.retain(|m| m.capture);
+    }
+    out
+}
+
+pub fn moves(a: &Cells, side: Color) -> Vec<Generated> {
+    moves_for(a, side, None)
+}
+
+pub fn transition(a: &Cells, target: &Cells) -> Option<(Color, Move, Generated)> {
+    if !is_learn(a) || !is_learn(target) {
+        return None;
+    }
+    let mut found = None;
+    for side in [Color::White, Color::Black] {
+        let mut all = Vec::new();
+        moves_from(a, side, None, &mut all);
+        if all.iter().any(|m| m.capture) {
+            all.retain(|m| m.capture);
+        }
+        for m in all {
+            if m.next == *target {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some((side, m.mv, m));
+            }
+        }
+    }
+    found
+}
+
+pub fn board(a: &Cells, turn: Color) -> Option<Board> {
+    let mut cells = *a;
+    let (mut wk, mut bk) = (0, 0);
+    for &c in cells.iter() {
+        if c == b'K' {
+            wk += 1
+        } else if c == b'k' {
+            bk += 1
+        }
+    }
+    let add_king = |cells: &mut Cells, white: bool| {
+        let mut slot = None;
+        for i in 0..64 {
+            let c = cells[i];
+            if c == b'.' {
+                slot = Some(i);
+                break;
+            }
+        }
+        if let Some(i) = slot {
+            cells[i] = if white { b'K' } else { b'k' };
+        }
+    };
+    if wk == 0 {
+        add_king(&mut cells, true);
+    }
+    if bk == 0 {
+        add_king(&mut cells, false);
+    }
+    // Synthetic display board only: extra kings are demoted, stars become
+    // inert enemy pieces within the standard piece limit.
+    if wk > 1 {
+        let mut seen = false;
+        for c in cells.iter_mut() {
+            if *c == b'K' {
+                if seen {
+                    *c = b'Q';
+                }
+                seen = true;
+            }
+        }
+    }
+    if bk > 1 {
+        let mut seen = false;
+        for c in cells.iter_mut() {
+            if *c == b'k' {
+                if seen {
+                    *c = b'q';
+                }
+                seen = true;
+            }
+        }
+    }
+    let mut black = cells.iter().filter(|&&c| c.is_ascii_lowercase()).count();
+    let mut pawns = cells.iter().filter(|&&c| c == b'p').count();
+    for c in cells.iter_mut() {
+        if *c != b'*' {
+            continue;
+        }
+        if black >= 16 {
+            *c = b'.';
+            continue;
+        }
+        *c = if pawns < 8 {
+            pawns += 1;
+            b'p'
+        } else {
+            b'n'
+        };
+        black += 1;
+    }
+    for white in [true, false] {
+        let is_ours = |c: u8| {
+            if white {
+                c.is_ascii_uppercase()
+            } else {
+                c.is_ascii_lowercase()
+            }
+        };
+        let king = if white { b'K' } else { b'k' };
+        let mut total = cells.iter().filter(|&&c| is_ours(c)).count();
+        for c in cells.iter_mut() {
+            if total <= 16 {
+                break;
+            }
+            if is_ours(*c) && *c != king {
+                *c = b'.';
+                total -= 1;
+            }
+        }
+    }
+    let fen = placement(&cells);
+    let t = if turn == Color::White { "w" } else { "b" };
+    format!("{fen} {t} - - 0 1")
+        .parse::<Board>()
+        .ok()
+        .or_else(|| {
+            let fallback = if turn == Color::White {
+                "k7/8/8/8/8/8/8/K7 w - - 0 1"
+            } else {
+                "k7/8/8/8/8/8/8/K7 b - - 0 1"
+            };
+            fallback.parse().ok()
+        })
+}
+
+pub fn next_turn(a: &Cells, mover: Color) -> Color {
+    let enemy = !mover;
+    if moves(a, enemy).is_empty() && !moves(a, mover).is_empty() {
+        mover
+    } else {
+        enemy
+    }
+}
+
+pub fn boards(a: &Cells) -> Vec<Board> {
+    [Color::White, Color::Black]
+        .into_iter()
+        .filter(|&turn| !moves(a, turn).is_empty())
+        .filter_map(|turn| board(a, turn))
+        .collect()
+}
+
+fn value(c: u8) -> i32 {
+    match c.to_ascii_lowercase() {
+        b'p' => 1,
+        b'n' | b'b' => 3,
+        b'r' => 5,
+        b'q' => 9,
+        b'k' => 1,
+        _ => 0,
+    }
+}
+
+fn material(a: &Cells, side: Color) -> i32 {
+    a.iter()
+        .filter(|&&c| piece(c).is_some_and(|(col, _)| col == side))
+        .map(|&c| value(c))
+        .sum()
+}
+
+fn search(a: &Cells, side: Color, depth: i32, alpha: i32, beta: i32) -> i32 {
+    let mut ms = moves(a, side);
+    if depth == 0 || ms.is_empty() {
+        return material(a, side) - material(a, !side);
+    }
+    let mut best = i32::MIN / 2;
+    let mut alpha = alpha;
+    ms.sort_by_key(|m| -i32::from(m.capture));
+    for m in ms {
+        let score = -search(&m.next, !side, depth - 1, -beta, -alpha);
+        best = best.max(score);
+        alpha = alpha.max(best);
+        if alpha >= beta {
+            break;
+        }
+    }
+    best
+}
+
+fn star_distance(a: &Cells, side: Color) -> i32 {
+    let stars: Vec<usize> = (0..64).filter(|&i| a[i] == b'*').collect();
+    if stars.is_empty() {
+        return 0;
+    }
+    let mut total = 0;
+    let mut best = i32::MAX;
+    for &s in &stars {
+        let (si, sj) = ((s / 8) as i32, (s % 8) as i32);
+        let mut nearest = i32::MAX;
+        for i in 0..64 {
+            if !is_own(a[i], side) {
+                continue;
+            }
+            let (i0, j0) = ((i / 8) as i32, (i % 8) as i32);
+            let role = a[i].to_ascii_lowercase();
+            let d = if role == b'q' || role == b'r' {
+                if i0 == si || j0 == sj {
+                    1
+                } else {
+                    2
+                }
+            } else if role == b'b' {
+                if (i0 - si).abs() == (j0 - sj).abs() {
+                    1
+                } else {
+                    2
+                }
+            } else {
+                (i0 - si).abs() + (j0 - sj).abs()
+            };
+            nearest = nearest.min(d);
+        }
+        if nearest != i32::MAX {
+            total += nearest;
+            best = best.min(nearest);
+        }
+    }
+    total + best
+}
+
+fn star_rank(a: &Cells, side: Color, ms: Vec<Generated>) -> Vec<Generated> {
+    let initial = a.iter().filter(|&&c| c == b'*').count() as i32;
+    let mut scored: Vec<(i32, Generated)> = ms
+        .into_iter()
+        .map(|m| {
+            let left = m.next.iter().filter(|&&c| c == b'*').count() as i32;
+            let mut score = (initial - left) * 100000;
+            if left > 0 && side == Color::White {
+                let next_caps = moves(&m.next, Color::White)
+                    .iter()
+                    .filter(|n| n.star)
+                    .count() as i32;
+                score += next_caps * 500;
+                score -= star_distance(&m.next, side) * 10;
+            }
+            if left == 0 {
+                score += 10000;
+            }
+            (score, m)
+        })
+        .collect();
+    scored.sort_by_key(|(s, _)| -s);
+    scored.into_iter().map(|(_, m)| m).collect()
+}
+
+pub fn suggestions(a: &Cells, boards: &[Board]) -> Vec<Hint> {
+    let mut sides: Vec<Color> = Vec::new();
+    for b in boards {
+        let side = b.side_to_move();
+        if !sides.contains(&side) {
+            sides.push(side)
+        }
+    }
+    if sides.is_empty() {
+        sides.push(Color::White);
+    }
+    let has_stars = a.contains(&b'*');
+    let mut hints = Vec::new();
+    for side in sides {
+        let mut ms = moves(a, side);
+        if ms.is_empty() {
+            continue;
+        }
+        if has_stars {
+            ms = star_rank(a, side, ms);
+        } else {
+            let depth = if ms.len() > 24 { 2 } else { 3 };
+            let mut scored: Vec<(i32, Generated)> = ms
+                .into_iter()
+                .map(|m| (-search(&m.next, !side, depth - 1, i32::MIN, i32::MAX), m))
+                .collect();
+            scored.sort_by_key(|(s, _)| -s);
+            ms = scored.into_iter().map(|(_, m)| m).collect();
+        }
+        let mut moves: Vec<Move> = Vec::new();
+        for m in &ms {
+            if !moves.contains(&m.mv) {
+                moves.push(m.mv)
+            }
+        }
+        let Some(&mv) = moves.first() else { continue };
+        moves.truncate(4);
+        hints.push(Hint {
+            side,
+            mv,
+            ranked: moves,
+            reply: None,
+            score: None,
+        });
+    }
+    hints
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::position::Position;
+
+    fn from_placement(s: &str) -> Cells {
+        let mut a = [b'.'; 64];
+        let mut i = 0;
+        for row in s.split('/') {
+            let mut n = 0usize;
+            for c in row.bytes() {
+                if c.is_ascii_digit() {
+                    n = (c - b'0') as usize;
+                } else {
+                    i += n;
+                    n = 0;
+                    a[i] = c;
+                    i += 1;
+                }
+            }
+            i += n;
+        }
+        a
+    }
+
+    #[test]
+    fn protection_position_has_legal_hints_both_orientations() {
+        let canonical = from_placement("8/8/8/4bb2/8/8/P2P4/R2K4");
+        for flip in [false, true] {
+            let mut raw = canonical;
+            if flip {
+                raw.reverse();
+            }
+            let p = Position::read(raw, None, Some(flip)).unwrap();
+            assert!(p.is_learn());
+            assert_eq!(p.a, canonical);
+            let hints = suggestions(&p.a, &p.boards);
+            assert!(hints.iter().any(|h| h.side == Color::White));
+            assert!(hints.iter().any(|h| h.side == Color::Black));
+            for h in &hints {
+                assert!(moves(&p.a, h.side).iter().any(|m| m.mv == h.mv));
+            }
+        }
+    }
+
+    #[test]
+    fn stars_are_immobile_targets_and_captured() {
+        let canonical = from_placement("8/5*2/8/8/3Q4/8/5*2/8");
+        let mut raw = canonical;
+        raw.reverse();
+        let mut p = Position::read(raw, None, Some(true)).unwrap();
+        assert!(p.is_learn());
+        assert_eq!(p.a, canonical);
+        assert_eq!(p.a.iter().filter(|&&c| c == b'*').count(), 2);
+        let hints = suggestions(&p.a, &p.boards);
+        assert_eq!(hints.len(), 1);
+        assert_eq!(hints[0].side, Color::White);
+        let played = hints[0].mv;
+        assert!(moves(&p.a, Color::White)
+            .iter()
+            .any(|m| m.mv == played && m.star));
+        assert!(moves(&p.a, Color::Black).is_empty());
+        let mut after = p.a;
+        let from = (played.from as usize) ^ 56;
+        let to = (played.to as usize) ^ 56;
+        after[from] = b'.';
+        after[to] = b'Q';
+        let q = Position::read(after, Some(&p), None).unwrap();
+        assert_eq!(q.a, after);
+        assert_eq!(p.transition(&after).unwrap().1, played);
+        // Keep following hints until every star is captured.
+        p = q;
+        let mut ply = 1;
+        while p.a.contains(&b'*') {
+            let hs = suggestions(&p.a, &p.boards);
+            assert_eq!(hs.len(), 1, "white must keep moving");
+            let mv = hs[0].mv;
+            let gen = moves(&p.a, Color::White);
+            let found = gen.iter().find(|m| m.mv == mv).unwrap();
+            assert!(found.star, "must capture a star while any remain");
+            let from = (mv.from as usize) ^ 56;
+            let to = (mv.to as usize) ^ 56;
+            let mut next = p.a;
+            next[from] = b'.';
+            next[to] = b'Q';
+            p = Position::read(next, Some(&p), None).unwrap();
+            ply += 1;
+            assert!(ply < 10, "star plan must terminate");
+        }
+        assert_eq!(ply, 2);
+    }
+
+    #[test]
+    fn malformed_learn_cells_are_rejected() {
+        let mut a = [b'.'; 64];
+        a[0] = b'?';
+        assert!(!is_learn(&a));
+        assert!(Position::read(a, None, None).is_none());
+        a[0] = b'*';
+        a[1] = b'?';
+        assert!(!is_learn(&a));
+        // A dense board with missing kings is a recognition failure, not Learn.
+        let mut dense = from_placement("rnbq1bnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQ1BNR");
+        dense[4] = b'.';
+        assert!(!is_learn(&dense));
+    }
+}

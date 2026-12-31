@@ -19,6 +19,7 @@ pub enum Style {
     Front,
     Side,
     Diagonal,
+    Lichess,
     Photo(photo::Camera),
 }
 use Style::*;
@@ -37,6 +38,7 @@ impl Style {
             Front => (0.53, 0.611),
             Side => (0.472, 0.53),
             Diagonal => (1., 0.828),
+            Lichess => (1., 1.),
         }
     }
     pub fn height(self, n: i32) -> i32 {
@@ -111,6 +113,14 @@ impl Style {
             Marble if g > 210 && g - b > 10 && g >= r - 4 => 1,
             Wood if r > 205 && r - g > 32 && g - b > 30 => 1,
             Wood if (101..204).contains(&r) && r - g > 38 && g - b > 19 => -1,
+            Lichess if r > 226 && (15..=35).contains(&(r - g)) && (25..=50).contains(&(g - b)) => 1,
+            Lichess
+                if (158..=202).contains(&r)
+                    && (36..=58).contains(&(r - g))
+                    && (24..=48).contains(&(g - b)) =>
+            {
+                -1
+            }
             Coach | CoachWide
                 if r > 205 && g > 205 && b > 175 && b < r - 12 && (r - g).abs() < 20 =>
             {
@@ -258,6 +268,45 @@ impl Style {
         }
         if matches!(self, Coach | CoachWide) {
             return resolve(coach_bases(im, self), old, seed);
+        }
+        if self == Lichess {
+            let mut a = im.read(Rect { x: 0, y: 0, n })?;
+            let cell = n as f32 / 8.;
+            let min_ink = (n * n / 400).max(4);
+            for i in 0..64 {
+                let x0 = (i % 8) as f32 * cell;
+                let y0 = (i / 8) as f32 * cell;
+                let light = ((i / 8) + (i % 8)) % 2 == 0;
+                let (tr, tg, tb) = if light {
+                    (240, 217, 181)
+                } else {
+                    (181, 136, 99)
+                };
+                let mut gold = 0;
+                let mut ink = 0;
+                for y in y0 as i32..(y0 + cell).ceil() as i32 {
+                    for x in x0 as i32..(x0 + cell).ceil() as i32 {
+                        if x >= 0 && y >= 0 && x < im.w && y < im.h {
+                            let [b, g, r, _] = im.at(x, y).to_le_bytes().map(i32::from);
+                            if r > 200 && g > 140 && b < 100 && r - b > 120 {
+                                gold += 1;
+                            } else {
+                                let (dr, dg, db) = (r - tr, g - tg, b - tb);
+                                if dr * dr + dg * dg + db * db > 35 * 35 {
+                                    ink += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+                if gold > (n / 3).max(40) {
+                    a[i] = b'*';
+                } else if a[i] != b'.' && ink < min_ink {
+                    // A cursor or a small UI mark is not a piece.
+                    a[i] = b'.';
+                }
+            }
+            return Some(a);
         }
         if self == Slate {
             let obs = slate_bases(im);
@@ -1075,7 +1124,7 @@ fn slate_bases(im: &Image) -> [i8; 64] {
 pub fn detect(im: &Image) -> Vec<(Rect, Style)> {
     let mut found = Vec::new();
     for y in 3..im.h - 3 {
-        let mut last = [-10000; 6];
+        let mut last = [-10000; 7];
         for x in 3..im.w - 3 {
             let a = im.at(x - 2, y - 2);
             let b = im.at(x + 1, y - 2);
@@ -1085,7 +1134,7 @@ pub fn detect(im: &Image) -> Vec<(Rect, Style)> {
             {
                 continue;
             }
-            for (j, style) in [Slate, Marble, Wood, Mono, Coach, CoachWide]
+            for (j, style) in [Slate, Marble, Wood, Mono, Coach, CoachWide, Lichess]
                 .into_iter()
                 .enumerate()
             {
@@ -2138,5 +2187,192 @@ fn infer_mover_after_uncertain_turn() {
                 assert_ne!(rotated.flip, p.flip);
             }
         }
+    }
+}
+
+#[cfg(test)]
+fn lichess_pixel(r: i32, g: i32, b: i32) -> u32 {
+    b as u32 | ((g as u32) << 8) | ((r as u32) << 16) | 0xff000000
+}
+
+#[cfg(test)]
+fn lichess_board(cells: &Cells, flip: bool, n: i32) -> Image {
+    const SPRITE: [&str; 40] = [
+        "0000000000000000000000000000000000000000",
+        "0000000000000000000000000000000000000000",
+        "0000000000000000000000000000000000000000",
+        "0000000000000000000000000000000000000000",
+        "0000000000000000000440000000000000000000",
+        "0000000000004400008cc8000044000000000000",
+        "000000000008cc8008dffd8008cc800000000000",
+        "00000000008dffd80ceffec48dffd80000000000",
+        "000008c800ceffec44dffd84ceffec408c800000",
+        "00008dfec04dffd8408cc8404dffd84ceed80000",
+        "0000cfffd808cec4404dd8400cec848dfffc4000",
+        "0000cfffc840cfc4008dd8000cfc444dffec4000",
+        "00000cdd8404cfd8008eec404dfc8008ddc84000",
+        "000000cec404cfdc00ceec408dfc800cdc440000",
+        "000000ced804cfec40cffc40cefc804dec400000",
+        "0000008eec04cffc84dffd84cffc80cedc400000",
+        "0000008dfd84cffd88dffd88dffc84dfd8400000",
+        "0000004dfec4dffec8dffdcceffc8cefd8400000",
+        "0000004cffd8dfffcceffeccfffd8dffc8000000",
+        "0000000cffecdfffdcffffcdfffdcefec4000000",
+        "0000000ceffdcfffedffffdefffcdffec4000000",
+        "00000008efffeffffffffffffffefffdc4000000",
+        "00000008dffffffffffffffffffffffd84000000",
+        "00000004dffffffffffffffffffffffd84000000",
+        "00000004cffffffffffffffffffffffc80000000",
+        "00000000cfffffeeddddddddeeffffec40000000",
+        "000000008dffdccccccccccccccdffd840000000",
+        "000000000cefdddeeffffffeedddfec440000000",
+        "0000000000cfffffffffffffffffec8400000000",
+        "00000000004cffffffffffffffffc84000000000",
+        "000000000008effffffffffffffec40000000000",
+        "00000000000cffffeeeeeeeeffffc40000000000",
+        "00000000004cfeccccccccccccefc80000000000",
+        "00000000004cdeeffffffffffeddc80000000000",
+        "0000000000008cccccddddcccc88440000000000",
+        "0000000000000444888888884444400000000000",
+        "0000000000000000000000000000000000000000",
+        "0000000000000000000000000000000000000000",
+        "0000000000000000000000000000000000000000",
+        "0000000000000000000000000000000000000000",
+    ];
+    const ALPHA: [i32; 4] = [0, 96, 192, 255];
+    const GRAY: [i32; 4] = [32, 112, 192, 240];
+    let mut view = *cells;
+    if flip {
+        view.reverse();
+    }
+    let cell = n as f32 / 8.;
+    let mut im = Image {
+        w: n,
+        h: n,
+        pixels: vec![0; (n * n) as usize],
+    };
+    for row in 0..8 {
+        for col in 0..8 {
+            let (r, g, b) = if (row + col) % 2 == 0 {
+                (240, 217, 181)
+            } else {
+                (181, 136, 99)
+            };
+            for y in (row as f32 * cell) as i32..((row + 1) as f32 * cell) as i32 {
+                for x in (col as f32 * cell) as i32..((col + 1) as f32 * cell) as i32 {
+                    im.pixels[(y * n + x) as usize] = lichess_pixel(r, g, b);
+                }
+            }
+        }
+    }
+    for i in 0..64 {
+        let x0 = (i % 8) as f32 * cell;
+        let y0 = (i / 8) as f32 * cell;
+        match view[i] {
+            b'*' => {
+                let cx = x0 + cell / 2.;
+                let cy = y0 + cell / 2.;
+                let radius = cell * 0.35;
+                for y in y0 as i32..(y0 + cell) as i32 {
+                    for x in x0 as i32..(x0 + cell) as i32 {
+                        if (x as f32 - cx).abs() + (y as f32 - cy).abs() <= radius {
+                            im.pixels[(y * n + x) as usize] = lichess_pixel(247, 180, 67);
+                        }
+                    }
+                }
+            }
+            b'Q' => {
+                let (r, g, b) = if ((i / 8) + (i % 8)) % 2 == 0 {
+                    (240, 217, 181)
+                } else {
+                    (181, 136, 99)
+                };
+                for sy in 0..40 {
+                    for sx in 0..40 {
+                        let ch = SPRITE[sy].as_bytes()[sx];
+                        let v = if ch <= b'9' {
+                            ch - b'0'
+                        } else {
+                            ch - b'a' + 10
+                        } as usize;
+                        let a = ALPHA[v / 4];
+                        if a == 0 {
+                            continue;
+                        }
+                        let gray = GRAY[v % 4];
+                        let rr = (gray * a + r * (255 - a)) / 255;
+                        let gg = (gray * a + g * (255 - a)) / 255;
+                        let bb = (gray * a + b * (255 - a)) / 255;
+                        let x = x0 as i32 + sx as i32 * cell as i32 / 40;
+                        let y = y0 as i32 + sy as i32 * cell as i32 / 40;
+                        im.pixels[(y * n + x) as usize] = lichess_pixel(rr, gg, bb);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    // A small cursor mark over an empty cell must not become a piece.
+    let x0 = 6 * cell as i32 + 12;
+    let y0 = 3 * cell as i32 + 24;
+    for y in y0..y0 + 8 {
+        for x in x0..x0 + 10 {
+            im.pixels[(y * n + x) as usize] = lichess_pixel(30, 25, 20);
+        }
+    }
+    im
+}
+
+#[test]
+fn lichess_boards_both_orientations() {
+    let mut canonical = [b'.'; 64];
+    canonical[35] = b'Q'; // d4
+    canonical[13] = b'*'; // f7
+    canonical[53] = b'*'; // f2
+    for flip in [false, true] {
+        let im = lichess_board(&canonical, flip, 320);
+        let mut desktop = Image {
+            w: 420,
+            h: 420,
+            pixels: vec![lichess_pixel(40, 42, 48); 420 * 420],
+        };
+        for y in 0..320 {
+            for x in 0..320 {
+                desktop.pixels[((y + 50) * 420 + x + 50) as usize] =
+                    im.pixels[(y * 320 + x) as usize];
+            }
+        }
+        let boxes = detect(&desktop);
+        assert!(
+            boxes
+                .iter()
+                .any(|(q, s)| *s == Lichess && q.n.abs_diff(320) < 14),
+            "{boxes:?}"
+        );
+        let raw = Lichess.read(&im, None, None).unwrap();
+        let mut expected = canonical;
+        if flip {
+            expected.reverse();
+        }
+        assert_eq!(raw, expected);
+        assert_eq!(raw[30], b'.');
+        let p = Position::read(raw, None, Some(flip)).unwrap();
+        assert_eq!(p.a, canonical);
+        assert_eq!(p.flip, flip);
+        assert!(p.is_learn());
+        let hs = crate::learn::suggestions(&p.a, &p.boards);
+        assert_eq!(hs.len(), 1);
+        assert_eq!(hs[0].mv.to_string(), "d4f2");
+        let mut next = canonical;
+        next[35] = b'.';
+        next[53] = b'Q';
+        let im2 = lichess_board(&next, flip, 320);
+        let raw2 = Lichess.read(&im2, Some(&p), None).unwrap();
+        let p2 = Position::read(raw2, Some(&p), Some(flip)).unwrap();
+        assert_eq!(p2.a, next);
+        assert_eq!(p.transition(&p2.a).unwrap().1.to_string(), "d4f2");
+        let hs2 = crate::learn::suggestions(&p2.a, &p2.boards);
+        assert_eq!(hs2.len(), 1);
+        assert_eq!(hs2[0].mv.to_string(), "f2f7");
     }
 }

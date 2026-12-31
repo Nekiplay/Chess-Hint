@@ -1,6 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 #![cfg_attr(not(windows), allow(dead_code))]
 mod engine;
+mod learn;
 mod occupancy;
 mod perspective;
 mod position;

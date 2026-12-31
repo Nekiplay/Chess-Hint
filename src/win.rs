@@ -57,6 +57,7 @@ struct Job {
     key: Option<u64>,
     boards: Vec<Board>,
     training: bool,
+    learn: Option<crate::position::Cells>,
 }
 fn engine_path() -> Option<PathBuf> {
     use std::fs;
@@ -79,6 +80,12 @@ fn worker(rx: Receiver<Job>, tx: Sender<(u64, Result<Vec<Hint>, String>)>) {
             if newer.key.is_some() || job.key.is_none() {
                 job = newer;
             }
+        }
+        if let Some(learn) = job.learn.take() {
+            if let Some(key) = job.key {
+                let _ = tx.send((key, Ok(crate::learn::suggestions(&learn, &job.boards))));
+            }
+            continue;
         }
         if engine.is_none() {
             engine = engine_path().and_then(|path| Engine::start(&path).ok());
@@ -498,6 +505,7 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                                     key: None,
                                     boards: vec![next],
                                     training: s.training,
+                                    learn: old.is_learn().then(|| view),
                                 });
                             }
                         }
@@ -528,8 +536,10 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                             let transition = prior.and_then(|old| old.transition(&p.a));
                             if let Some((before, mv, next)) = transition {
                                 s.last_mover = Some(before.side_to_move());
-                                crate::studio::record(&before, mv, &next);
-                            } else if s.style.is_some() {
+                                if !prior.is_some_and(|p| p.is_learn()) && !p.is_learn() {
+                                    crate::studio::record(&before, mv, &next);
+                                }
+                            } else if s.style.is_some() && !p.is_learn() {
                                 if let Some(b) = seed
                                     .as_ref()
                                     .filter(|b| prior.is_none() && crate::position::cells(b) == p.a)
@@ -553,7 +563,9 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                             last_seen = now;
                             key += 1;
                             s.stale = false;
-                            s.status = if p
+                            s.status = if p.is_learn() {
+                                "Анализ…"
+                            } else if p
                                 .boards
                                 .iter()
                                 .all(|b| b.status() != cozy_chess::GameStatus::Ongoing)
@@ -570,6 +582,7 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                                 key: Some(key),
                                 boards: p.boards.clone(),
                                 training: s.training,
+                                learn: p.is_learn().then(|| p.a),
                             });
                             clean = Some(frame);
 
@@ -804,7 +817,7 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
                 let len = dx.hypot(dy);
                 let unit = (dx / len, dy / len);
                 let pad = (r.n as f32 * 0.047).min(len * 0.36);
-                let trim = if b.occupied().has(mv.to) || reply {
+                let trim = if p.occupied().has(mv.to) || reply {
                     pad
                 } else {
                     0.
@@ -830,7 +843,7 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
                     let steps = ((len / 3.) as i32).max(1);
                     for i in 1..=steps {
                         let q = (a.0 + (z.0 - a.0) * i / steps, a.1 + (z.1 - a.1) * i / steps);
-                        let covered = b.occupied().into_iter().any(|sq| {
+                        let covered = p.occupied().into_iter().any(|sq| {
                             let (u, v) = center(sq);
                             (q.0 - u).pow(2) + (q.1 - v).pow(2) < (pad as i32).pow(2)
                         });
@@ -880,7 +893,7 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
             DeleteObject(pen);
         };
         let mut notes = Vec::new();
-        if !s.stale {
+        if !s.stale && !p.is_learn() {
             for sq in b.pinned() {
                 ring(sq, 0xef79c9);
                 notes.push(format!("Связка {sq}"))
@@ -938,16 +951,16 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
         };
         let count = format!(
             "Белые {}  •  Чёрные {}  |  {status}",
-            b.colors(Color::White).len(),
-            b.colors(Color::Black).len()
+            p.piece_count(Color::White),
+            p.piece_count(Color::Black)
         );
         if label.is_empty() || label == "Анализ…" {
             label = count
         } else {
             label = format!(
                 "Б {} • Ч {} | {label}",
-                b.colors(Color::White).len(),
-                b.colors(Color::Black).len()
+                p.piece_count(Color::White),
+                p.piece_count(Color::Black)
             );
         }
         if let Some(h) = s.hints.first() {

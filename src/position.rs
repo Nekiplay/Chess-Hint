@@ -164,6 +164,12 @@ impl Position {
         if self.a == *target {
             return None;
         }
+        if self.is_learn() {
+            let (mover, mv, _) = crate::learn::transition(&self.a, target)?;
+            let before = crate::learn::board(&self.a, mover)?;
+            let after = crate::learn::board(target, crate::learn::next_turn(target, mover))?;
+            return Some((before, mv, after));
+        }
         // The destination is newly occupied by the mover, including on
         // captures, castling, promotion and en passant.
         let mut mover = None;
@@ -203,6 +209,32 @@ impl Position {
         result
     }
 
+    pub fn is_learn(&self) -> bool {
+        crate::learn::is_learn(&self.a)
+    }
+
+    pub fn occupied(&self) -> BitBoard {
+        let mut board = BitBoard::EMPTY;
+        for (i, &c) in self.a.iter().enumerate() {
+            if c != b'.' && c != b'*' {
+                board |= Square::index(i ^ 56).bitboard();
+            }
+        }
+        board
+    }
+
+    pub fn piece_count(&self, color: Color) -> usize {
+        self.a
+            .iter()
+            .filter(|&&c| {
+                if color == Color::White {
+                    c.is_ascii_uppercase()
+                } else {
+                    c.is_ascii_lowercase()
+                }
+            })
+            .count()
+    }
     pub(crate) fn alternate_observation(&self, obs: [i8; 64]) -> Option<Cells> {
         let b = self.alternate_turn()?;
         let next = recover_gap(&b, obs, self.flip, 1).ok()??;
@@ -218,17 +250,55 @@ impl Position {
         let flip = forced.unwrap_or_else(|| {
             let mut score = 0;
             for (i, &p) in raw.iter().enumerate() {
-                if p != b'.' {
+                if p != b'.' && p != b'*' {
                     score += (if p.is_ascii_uppercase() { 1 } else { -1 }) * (i as i32 / 8 * 2 - 7);
                 }
             }
             // Material balance ceases to be orientation evidence in endings.
-            if raw.iter().filter(|&&c| c != b'.').count() <= 8 {
+            if raw.iter().filter(|&&c| c != b'.' && c != b'*').count() <= 8 {
                 old.is_some_and(|p| p.flip)
             } else {
                 score < 0
             }
         });
+        if crate::learn::is_learn(&raw) {
+            if let Some(prev) = old.filter(|p| p.is_learn()) {
+                for orientation in [prev.flip, !prev.flip] {
+                    if forced.is_some_and(|f| f != orientation) {
+                        continue;
+                    }
+                    let mut candidate = raw;
+                    if orientation {
+                        candidate.reverse();
+                    }
+                    if prev.a == candidate {
+                        return Some(Self {
+                            flip: orientation,
+                            ..prev.clone()
+                        });
+                    }
+                    if let Some((mover, _, _)) = crate::learn::transition(&prev.a, &candidate) {
+                        let next = crate::learn::board(
+                            &candidate,
+                            crate::learn::next_turn(&candidate, mover),
+                        )?;
+                        return Some(Self {
+                            a: candidate,
+                            flip: orientation,
+                            boards: vec![next],
+                        });
+                    }
+                }
+            }
+            if flip {
+                a.reverse();
+            }
+            let boards = crate::learn::boards(&a);
+            if boards.is_empty() {
+                return None;
+            }
+            return Some(Self { a, flip, boards });
+        }
         if let Some(prev) = old {
             let mut view = raw;
             if prev.flip {
@@ -309,6 +379,25 @@ impl Position {
     /// the opposite colour, a null move clears any en passant privilege.
     pub fn targets(&self, from: Square) -> (BitBoard, BitBoard) {
         let empty = (BitBoard::EMPTY, BitBoard::EMPTY);
+        if self.is_learn() {
+            let idx = (from as usize) ^ 56;
+            let side = if self.a[idx].is_ascii_uppercase() {
+                Color::White
+            } else if self.a[idx].is_ascii_lowercase() {
+                Color::Black
+            } else {
+                return empty;
+            };
+            let mut dest = BitBoard::EMPTY;
+            let mut captures = BitBoard::EMPTY;
+            for m in crate::learn::moves_for(&self.a, side, Some(idx)) {
+                dest |= m.mv.to.bitboard();
+                if m.capture {
+                    captures |= m.mv.to.bitboard();
+                }
+            }
+            return (dest, captures);
+        }
         let b = &self.boards[0];
         let Some(side) = b.color_on(from) else {
             return empty;
@@ -356,10 +445,13 @@ impl Position {
         (dest, captures)
     }
     pub fn threats(&self) -> BitBoard {
+        if self.is_learn() {
+            return BitBoard::EMPTY;
+        }
         let b = &self.boards[0];
         let mut danger = BitBoard::EMPTY;
         for s in b.occupied() {
-            danger |= attacked(b, s)
+            danger |= attacked(b, s);
         }
         danger
     }
