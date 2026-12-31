@@ -33,8 +33,8 @@ fn set_overlay(value: &str) -> std::io::Result<()> {
     visibility().store(value == "1", std::sync::atomic::Ordering::Relaxed);
     Ok(())
 }
-fn recordings() -> String {
-    let mut ids = std::fs::read_dir(root().join("games"))
+fn recording_ids(root: &std::path::Path) -> Vec<u128> {
+    let mut ids = std::fs::read_dir(root.join("games"))
         .into_iter()
         .flatten()
         .flatten()
@@ -48,10 +48,116 @@ fn recordings() -> String {
         })
         .collect::<Vec<_>>();
     ids.sort_unstable_by(|a, b| b.cmp(a));
-    ids.iter()
-        .map(u128::to_string)
-        .collect::<Vec<_>>()
-        .join("\n")
+    ids
+}
+
+// Older builds only kept last.tsv. Preserve it before the next game replaces it.
+pub fn preserve_last(root: &std::path::Path) -> std::io::Result<()> {
+    use std::fs;
+    let last = root.join("last.tsv");
+    let text = match fs::read_to_string(&last) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        result => result?,
+    };
+    if text.trim().is_empty() {
+        return Ok(());
+    }
+    let dir = root.join("games");
+    for id in recording_ids(root) {
+        if fs::read_to_string(dir.join(format!("{id}.tsv"))).is_ok_and(|s| s == text) {
+            return Ok(());
+        }
+    }
+    let id = fs::metadata(last)?
+        .modified()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    fs::create_dir_all(&dir)?;
+    fs::File::create_new(dir.join(format!("{id}.tsv")))?.write_all(text.as_bytes())
+}
+
+fn catalog(root: &std::path::Path) -> String {
+    let last = std::fs::read_to_string(root.join("last.tsv")).unwrap_or_default();
+    let mut lines = Vec::new();
+    let mut seen = false;
+    let summary = |id: &str, time: u128, text: &str| {
+        let moves: Vec<_> = text
+            .lines()
+            .skip(1)
+            .filter_map(|row| row.split_once('\t').map(|(m, _)| m))
+            .collect();
+        let end = text
+            .lines()
+            .last()
+            .and_then(|row| row.split_once('\t'))
+            .and_then(|(_, fen)| fen.parse::<Board>().ok());
+        let mark = match &end {
+            Some(b) if b.status() == GameStatus::Won => "#",
+            Some(b) if !b.checkers().is_empty() => "+",
+            _ => "",
+        };
+        let start = text
+            .lines()
+            .next()
+            .and_then(|row| row.strip_prefix("start\t"))
+            .unwrap_or_default();
+        let fragment = u8::from(start != Board::default().to_string());
+        let fen = end.map(|b| b.to_string()).unwrap_or_default();
+        format!(
+            "{id}\t{time}\t{}\t{mark}\t{fragment}\t{fen}\t{}",
+            moves.len(),
+            moves.iter().take(6).copied().collect::<Vec<_>>().join(" ")
+        )
+    };
+    for id in recording_ids(root) {
+        let path = root.join("games").join(format!("{id}.tsv"));
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        if text.trim().is_empty() {
+            continue;
+        }
+        seen |= text == last;
+        lines.push(summary(&id.to_string(), id, &text));
+    }
+    if !seen && !last.trim().is_empty() {
+        let time = std::fs::metadata(root.join("last.tsv"))
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .unwrap_or_default()
+            .as_nanos();
+        lines.insert(0, summary("last", time, &last));
+    }
+    lines.join("\n")
+}
+
+#[test]
+fn legacy_recording_survives_new_games() {
+    let dir = std::env::temp_dir().join(format!(
+        "chess-history-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let mut board = Board::default();
+    board.play("e2e4".parse().unwrap());
+    std::fs::write(
+        dir.join("last.tsv"),
+        format!("start\t{}\ne2e4\t{board}\n", Board::default()),
+    )
+    .unwrap();
+    assert!(catalog(&dir).starts_with("last\t"));
+    preserve_last(&dir).unwrap();
+    preserve_last(&dir).unwrap();
+    assert_eq!(catalog(&dir).lines().count(), 1);
+    std::fs::write(dir.join("last.tsv"), "").unwrap();
+    assert!(catalog(&dir).ends_with(&format!("\t1\t\t0\t{board}\te2e4")));
+    std::fs::remove_dir_all(dir).unwrap();
 }
 pub fn title() -> String {
     format!("ChessHint Studio · {}", std::process::id())
@@ -154,7 +260,15 @@ pub fn start(path: PathBuf) -> std::io::Result<String> {
                     }
                     .into(),
                 ),
-                "games" => ("text/plain", recordings()),
+                "games" => (
+                    "text/plain",
+                    recording_ids(&root())
+                        .iter()
+                        .map(u128::to_string)
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                ),
+                "recordings" => ("text/plain", catalog(&root())),
                 r if r.starts_with("game?") => {
                     let Ok(id) = r[5..].parse::<u128>() else {
                         continue;

@@ -979,6 +979,24 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                                         p.boards.retain(|b| b.side_to_move() == side);
                                     }
                                 }
+                                if !restored
+                                    && s.mode == crate::learn::Mode::Off
+                                    && s.last_mover.is_none()
+                                {
+                                    if let Some(old) = prior.filter(|old| {
+                                        !old.is_learn() && !p.is_learn() && old.a != p.a
+                                    }) {
+                                        match recovery.line.record_gap(old, &p) {
+                                            Ok(side) => s.last_mover = side,
+                                            Err(_) => report("Could not save game history"),
+                                        }
+                                    }
+                                }
+                                if s.mode == crate::learn::Mode::Off
+                                    && recovery.line.observe(&p).is_err()
+                                {
+                                    report("Could not save screen position");
+                                }
                                 last_seen = now;
                                 key = generation.fetch_add(1, Ordering::Relaxed) + 1;
                                 s.stale = false;

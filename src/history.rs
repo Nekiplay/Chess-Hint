@@ -61,10 +61,58 @@ impl History {
         None
     }
 
+    fn begin(&mut self, before: &Board) {
+        *self = Self::default();
+        // The first stable frame may already contain the opening moves.
+        let start = Board::default();
+        self.boards.push(start.clone());
+        if let Some((first, middle, reply)) = pair(&start, before) {
+            self.moves.extend([first, reply]);
+            self.boards.extend([middle, before.clone()]);
+            self.cursor = 2;
+        } else if before != &start {
+            let mut first = None;
+            if before.fullmove_number() == 1 && before.side_to_move() != start.side_to_move() {
+                start.generate_moves(|moves| {
+                    for mv in moves {
+                        let mut next = start.clone();
+                        next.play_unchecked(mv);
+                        if &next == before {
+                            first = Some(mv);
+                            return true;
+                        }
+                    }
+                    false
+                });
+            }
+            if let Some(mv) = first {
+                self.moves.push(mv);
+                self.boards.push(before.clone());
+                self.cursor = 1;
+            } else {
+                self.boards[0] = before.clone();
+            }
+        }
+    }
+
+    // A confirmed board can be the first or the last frame we ever see.
+    pub fn observe(&mut self, position: &Position) -> std::io::Result<()> {
+        let [board] = position.boards.as_slice() else {
+            return Ok(());
+        };
+        if position.is_learn() || self.boards.get(self.cursor) == Some(board) {
+            return Ok(());
+        }
+        self.begin(board);
+        if *board == Board::default() {
+            return Ok(());
+        }
+        self.persist(&crate::studio::root())
+    }
+
     fn append(&mut self, before: &Board, mv: Move, after: &Board) -> bool {
         if self.boards.get(self.cursor) != Some(before) {
-            *self = Self::default();
-            self.boards.push(before.clone());
+            self.begin(before);
         }
         if self.moves.get(self.cursor) == Some(&mv) {
             self.cursor += 1;
@@ -91,9 +139,31 @@ impl History {
         text
     }
 
+    pub fn record_gap(
+        &mut self,
+        old: &Position,
+        new: &Position,
+    ) -> std::io::Result<Option<cozy_chess::Color>> {
+        let ([before], [after]) = (old.boards.as_slice(), new.boards.as_slice()) else {
+            return Ok(None);
+        };
+        let Some((first, middle, last)) = pair(before, after) else {
+            return Ok(None);
+        };
+        self.record(before, first, &middle)?;
+        self.record(&middle, last, after)?;
+        Ok(Some(middle.side_to_move()))
+    }
+
     pub fn record(&mut self, before: &Board, mv: Move, after: &Board) -> std::io::Result<()> {
         if !self.append(before, mv, after) {
             return Ok(());
+        }
+        self.persist(&crate::studio::root())
+    }
+    fn persist(&mut self, root: &std::path::Path) -> std::io::Result<()> {
+        if self.id.is_none() {
+            crate::studio::preserve_last(root)?;
         }
         let id = *self.id.get_or_insert_with(|| {
             std::time::SystemTime::now()
@@ -101,7 +171,6 @@ impl History {
                 .unwrap_or_default()
                 .as_nanos()
         });
-        let root = crate::studio::root();
         let dir = root.join("games");
         std::fs::create_dir_all(&dir)?;
         let text = self.tsv();
@@ -174,4 +243,104 @@ fn rewind_restores_castling_and_legal_repetition_advances() {
         .castle_rights(cozy_chess::Color::White)
         .short
         .is_some());
+}
+// Recognition can advance by two plies when a quick reply arrives between
+// samples. Only write the missing moves if exactly one legal pair fits.
+fn pair(before: &Board, after: &Board) -> Option<(Move, Board, Move)> {
+    if before.side_to_move() != after.side_to_move()
+        || before.fullmove_number().checked_add(1) != Some(after.fullmove_number())
+    {
+        return None;
+    }
+    let mut found = None;
+    let ambiguous = before.generate_moves(|moves| {
+        for first in moves {
+            let mut middle = before.clone();
+            middle.play_unchecked(first);
+            if middle.generate_moves(|replies| {
+                for reply in replies {
+                    let mut end = middle.clone();
+                    end.play_unchecked(reply);
+                    if &end == after {
+                        if found.is_some() {
+                            return true;
+                        }
+                        found = Some((first, middle.clone(), reply));
+                    }
+                }
+                false
+            }) {
+                return true;
+            }
+        }
+        false
+    });
+    if ambiguous {
+        None
+    } else {
+        found
+    }
+}
+
+#[test]
+fn paired_moves_include_final_check_and_mate() {
+    for (line, mate) in [
+        (["e2e4", "e7e5", "f2f3", "d8h4"], false),
+        (["f2f3", "e7e5", "g2g4", "d8h4"], true),
+    ] {
+        let mut b = Board::default();
+        for m in &line[..2] {
+            b.play(m.parse().unwrap());
+        }
+        let mut end = b.clone();
+        for m in &line[2..] {
+            end.play(m.parse().unwrap());
+        }
+        let (first, middle, last) = pair(&b, &end).unwrap();
+        let mut history = History::default();
+        history.append(&b, first, &middle);
+        history.append(&middle, last, &end);
+        assert_eq!(history.moves.len(), 4);
+        assert_eq!(history.boards[0], Board::default());
+        assert!(history.tsv().ends_with(&format!("{}\t{end}\n", line[3])));
+        assert_eq!(end.status() == cozy_chess::GameStatus::Won, mate);
+        assert!(!end.checkers().is_empty());
+    }
+}
+
+#[test]
+fn screen_archive_includes_opening_and_final_position() {
+    let dir = std::env::temp_dir().join(format!(
+        "chess-screen-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let mut h = History::default();
+    let mut board = Board::default();
+    board.play("f2f3".parse().unwrap());
+    h.begin(&board);
+    h.persist(&dir).unwrap();
+    for uci in ["e7e5", "g2g4", "d8h4"] {
+        let before = board.clone();
+        let mv = uci.parse().unwrap();
+        board.play(mv);
+        h.append(&before, mv, &board);
+        h.persist(&dir).unwrap();
+    }
+    let file = std::fs::read_dir(dir.join("games"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let text = std::fs::read_to_string(file).unwrap();
+    assert_eq!(text.lines().count(), 5);
+    assert_eq!(text, std::fs::read_to_string(dir.join("last.tsv")).unwrap());
+    assert!(text.ends_with(&format!("d8h4\t{board}\n")));
+    h.begin(&board);
+    assert_eq!(h.tsv(), format!("start\t{board}\n"));
+    std::fs::remove_dir_all(dir).unwrap();
 }

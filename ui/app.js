@@ -29,6 +29,9 @@ const key = (e) =>
     .join("+");
 function labels() {
   const names = {
+    importGame: tr("Открыть файл PGN или TSV", "Open PGN or TSV file"),
+    firstMove: tr("В начало", "Start"),
+    lastMove: tr("В конец", "End"),
     archive: tr("Архив", "Archive"),
     snapshot: tr("Сохранить", "Save"),
     libraryTitle: tr("Сохранённые партии", "Saved games"),
@@ -107,13 +110,58 @@ function labels() {
     $("keys").append(line);
   }
 }
+const initialFen = new Chess().fen();
+function finishLabel(board) {
+  if (board.isCheckmate())
+    return board.turn() === "w" ? tr("Мат · 0–1", "Checkmate · 0–1") : tr("Мат · 1–0", "Checkmate · 1–0");
+  if (board.isDraw()) return tr("Ничья · ½–½", "Draw · ½–½");
+  return board.isCheck() ? tr("Шах", "Check") : tr("Последняя позиция", "Last position");
+}
+function previewBoard(position) {
+  const mini = document.createElement("span");
+  mini.className = "miniBoard";
+  mini.setAttribute("aria-label", tr("Последняя позиция", "Last position"));
+  for (const [i, square] of SQUARES.entries()) {
+    const cell = document.createElement("span");
+    if (((i >> 3) + i) % 2) cell.className = "dark";
+    const piece = position.get(square);
+    if (piece) {
+      cell.textContent = "♟♞♝♜♛♚"["pnbrqk".indexOf(piece.type)];
+      if (piece.color === "w") cell.classList.add("white");
+      if (piece.type === "k" && piece.color === position.turn() && position.isCheck())
+        cell.classList.add("check");
+    }
+    mini.append(cell);
+  }
+  return mini;
+}
+function archiveCard(item) {
+  const button = document.createElement("button");
+  const info = document.createElement("span");
+  const title = document.createElement("strong");
+  title.textContent = item.source;
+  if (item.position) {
+    button.append(previewBoard(item.position));
+    title.textContent += " · " + finishLabel(item.position);
+  }
+  const time = document.createElement("small");
+  time.textContent = new Date(item.time).toLocaleString();
+  const length = document.createElement("span");
+  length.textContent = tr("Полуходов", "Plies") + " · " + item.count;
+  if (item.fragment) length.textContent += tr(" · Фрагмент", " · Partial");
+  const moves = document.createElement("small");
+  moves.textContent = item.moves;
+  info.append(title, time, length, moves);
+  button.append(info);
+  return button;
+}
 let gameId;
 const archiveKey = "chesshint.game.";
 function saveGame(snapshot = false) {
   gameId ||= crypto.randomUUID();
   const saved = JSON.stringify({
     id: gameId, time: Date.now(), index, snapshot,
-    start: rows[0].fen, san: rows.slice(1).map((r) => r.san),
+    start: rows[0].fen, finalFen: rows.at(-1).fen, san: rows.slice(1).map((r) => r.san),
     opponent, flip,
   });
   try {
@@ -138,12 +186,54 @@ function restoreGame(saved, resume = false) {
   flip = !!saved.flip;
   go(saved.index ?? rows.length - 1);
 }
-async function loadScreen(route) {
-  const raw = (await (await fetch(route)).text()).trim();
-  if (!raw) throw Error();
-  const [start, ...moves] = raw.split("\n");
+function openRecording(raw) {
+  const [start, ...moves] = raw.trim().split(/\r?\n/);
+  if (!start.startsWith("start\t")) throw Error();
   restoreGame({ start: start.split("\t")[1], san: moves.map(row => apply(row.split("\t")[0])) });
+  $("archiveStatus").textContent = "";
 }
+async function loadScreen(route) {
+  openRecording(await (await fetch(route)).text());
+}
+async function screenGames() {
+  const data = await (await fetch("recordings")).text();
+  const items = data.split("\n").filter(Boolean).map(row => {
+    const [id, time, count, , partial, fen, moves] = row.split("\t");
+    const position = fen ? new Chess(fen) : null;
+    return { time: Number(time) / 1e6, position, moves, count,
+      source: tr("С экрана", "Screen game"), fragment: partial === "1",
+      open: () => loadScreen(id === "last" ? "last" : "game?" + id) };
+  }).sort((a,b) => b.time - a.time);
+  const recent = $("recent");
+  recent.hidden = !items.length;
+  if (items.length) {
+    const latest = items[0];
+    recent.textContent = [latest.source, latest.position && finishLabel(latest.position),
+      latest.fragment && tr("Фрагмент", "Partial"), latest.moves].filter(Boolean).join(" · ");
+    recent.onclick = () => items[0].open().catch(loadError);
+  }
+  return items;
+}
+$("importGame").onclick = () => $("gameFile").click();
+$("gameFile").onchange = async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  e.target.value = "";
+  $("library").close();
+  try {
+    const raw = await file.text();
+    if (raw.trim().startsWith("start\t")) openRecording(raw);
+    else {
+      const parsed = new Chess();
+      parsed.loadPgn(raw);
+      const moves = parsed.history({ verbose: true });
+      if (!moves.length) throw Error();
+      restoreGame({ start: moves[0].before, san: moves.map(m => m.san) });
+    }
+    saveGame(true);
+    gameId = null;
+  } catch { loadError(); }
+};
 function loadError() {
   $("archiveStatus").textContent = tr("Запись недоступна или повреждена", "Recording unavailable or invalid");
 }
@@ -158,22 +248,20 @@ $("archive").onclick = async () => {
       const saved = JSON.parse(localStorage.getItem(key));
       const moves = saved.san.slice(0, 6).join(" ");
       const marker = saved.snapshot ? "★ " + saved.index + "/" : "";
-      items.push({ time: saved.time, label: "Studio · " + marker + saved.san.length + " · " + moves,
+      const position = new Chess(saved.finalFen || saved.start);
+      if (!saved.finalFen) for (const move of saved.san) position.move(move);
+      items.push({ time: saved.time, source: saved.snapshot ? "Studio · " + marker + saved.san.length : "Studio",
+        moves, position, count: saved.san.length, fragment: saved.start !== initialFen,
         open: () => restoreGame(saved) });
     } catch { loadError(); }
   }
   try {
-    const screen = await (await fetch("games")).text();
-    for (const id of screen.split("\n").filter(Boolean)) {
-      items.push({ time: Number(id) / 1e6, label: tr("С экрана", "Screen game"),
-        open: () => loadScreen("game?" + id) });
-    }
+    items.push(...await screenGames());
   } catch { loadError(); }
   list.replaceChildren();
   if (!items.length) list.textContent = tr("Здесь появятся сыгранные партии", "Played games will appear here");
   for (const item of items.sort((a, b) => b.time - a.time)) {
-    const button = document.createElement("button");
-    button.textContent = new Date(item.time).toLocaleString() + " · " + item.label;
+    const button = archiveCard(item);
     button.onclick = async () => {
       $("library").close();
       try { await item.open(); } catch { loadError(); }
@@ -552,6 +640,10 @@ async function evaluate(r) {
   r.cp = Number(cp);
   return (r.eval = { cp: r.cp, move, reply, alternatives });
 }
+function movePrefix(fen, i) {
+  const [, turn, , , , number] = fen.split(" ");
+  return turn === "w" ? number + ". " : i === 1 ? number + "… " : "";
+}
 async function draw() {
   const id = ++generation;
   pending =
@@ -568,6 +660,11 @@ async function draw() {
     : game.turn() === "w"
       ? tr("Ход белых", "White to move")
       : tr("Ход чёрных", "Black to move");
+  if (game.isCheck() || game.isGameOver()) $("status").textContent = finishLabel(game);
+  $("firstMove").disabled = index === 0;
+  $("lastMove").disabled = index === rows.length - 1;
+  $("progress").textContent = (rows[0].fen === initialFen ? "" : tr("Фрагмент · ", "Partial · ")) +
+    index + " / " + (rows.length - 1);
   $("list").innerHTML = rows
     .map(
       (r, i) =>
@@ -576,7 +673,7 @@ async function draw() {
         '" class="' +
         (i === index ? "active" : "") +
         '">' +
-        (r.san || "▶") +
+        (i ? movePrefix(rows[i - 1].fen, i) + r.san : "▶") +
         "</button>",
     )
     .join("");
@@ -642,6 +739,8 @@ $("branch").onclick = () => {
   if (r.reply !== "-") append(apply(r.reply));
   go(index);
 };
+$("firstMove").onclick = () => go(0);
+$("lastMove").onclick = () => go(rows.length - 1);
 $("prev").onclick = () => go(index - 1);
 $("next").onclick = () => go(index + 1);
 $("list").onclick = (e) => {
@@ -655,6 +754,7 @@ $("side").onchange = stats;
 $("flag").onclick = () => {
   en = !en;
   localStorage.lang = en ? "en" : "ru";
+  screenGames().catch(loadError);
   labels();
   draw();
 };
@@ -768,7 +868,15 @@ $("begin").onclick = $("bot").onclick = () => {
   reset();
   go(0);
 };
-$("load").onclick = () => loadScreen("last").catch(loadError);
+$("load").onclick = async () => {
+  try {
+    const [latest] = await screenGames();
+    if (latest) await latest.open();
+    else $("archiveStatus").textContent = tr("Нет записи с экрана. В архиве можно открыть PGN или last.tsv.", "No recording. Open a PGN or last.tsv in Archive.");
+  } catch { loadError(); }
+};
+window.addEventListener("focus", () => screenGames().catch(loadError));
+screenGames().catch(loadError);
 $("save").onclick = () => {
   const g = new Chess(rows[0].fen);
   for (const r of rows.slice(1)) g.move(r.san);

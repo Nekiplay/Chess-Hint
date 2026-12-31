@@ -239,8 +239,24 @@
   dialog select {
     padding: 6px 10px;
   }
+  #recent { width: 100%; margin: 6px 0; color: #86e2bd; white-space: normal; }
   #games { display: grid; gap: 8px; margin-top: 12px; }
-  #games button { text-align: left; white-space: normal; }
+  #games button {
+    display: flex; align-items: center; gap: 14px; padding: 12px;
+    text-align: left; white-space: normal;
+  }
+  #games button > span:last-child { display: grid; gap: 5px; min-width: 0; overflow-wrap: anywhere; }
+  #games strong { font-size: 15px; letter-spacing: 0; }
+  .miniBoard {
+    display: grid; grid-template-columns: repeat(8, 1fr);
+    flex: none; width: min(128px, 30vw); aspect-ratio: 1;
+    grid-template-rows: repeat(8, 1fr); overflow: hidden; border-radius: 5px;
+    font: min(14px, 3.3vw)/1 "Segoe UI Symbol", "DejaVu Sans";
+  }
+  .miniBoard span { display: grid; place-items: center; background: #eadfc8; color: #172227; }
+  .miniBoard .dark { background: #78998f; }
+  .miniBoard .white { color: white; -webkit-text-stroke: .45px #142126; }
+  .miniBoard .check { background: #d65b51; }
   #overlay, #guides {
     width: auto;
   }
@@ -315,10 +331,13 @@
         <h3 id="moves"></h3>
         <nav><button id="archive"></button><button id="snapshot"></button><button id="save">PGN ↓</button></nav>
       </div>
+      <button id="recent" hidden></button>
+      <nav class="split"><button id="firstMove"></button><small id="progress"></small><button id="lastMove"></button></nav>
       <div id="list"></div>
       <small id="archiveStatus" role="status"></small>
       <dialog id="library">
         <div class="split"><h3 id="libraryTitle"></h3><button id="closeLibrary">✕</button></div>
+        <nav><button id="importGame"></button><input id="gameFile" type="file" accept=".tsv,.pgn" hidden /></nav>
         <div id="games"></div>
       </dialog>
     </section>
