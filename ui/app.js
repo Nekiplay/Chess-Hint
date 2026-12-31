@@ -597,7 +597,7 @@ if (localStorage.match) {
 draw();
 
 const defaults =
-  "Ctrl+KeyX,Ctrl+Alt+KeyF,Ctrl+Alt+KeyV,Ctrl+Alt+KeyP,Ctrl+Alt+KeyQ,Insert,Ctrl+Alt+KeyS,Ctrl+Alt+KeyG";
+  "Ctrl+KeyX,Ctrl+Alt+KeyF,Ctrl+Alt+KeyV,Ctrl+Alt+KeyP,Ctrl+Alt+KeyQ,Insert,Ctrl+Alt+KeyS,Ctrl+Alt+KeyG,PageUp";
 let globalKeys = defaults.split(",");
 function globalEditor() {
   const names = en
@@ -610,6 +610,7 @@ function globalEditor() {
         "Studio",
         "Anti ScreenShare",
         "Quick reference",
+        "Play best move",
       ]
     : [
         "Выбор доски",
@@ -620,6 +621,7 @@ function globalEditor() {
         "Окно Studio",
         "Anti ScreenShare",
         "Памятка",
+        "Сыграть лучший ход",
       ];
   $("overlay").textContent = tr("Сочетания оверлея", "Overlay shortcuts");
   $("commit").textContent = tr("Применить", "Apply");
@@ -645,7 +647,7 @@ function globalEditor() {
         (!e.altKey &&
           !e.ctrlKey &&
           !e.code.startsWith("F") &&
-          e.code !== "Insert")
+          !["Insert", "PageUp", "PageDown", "Home", "End"].includes(e.code))
       )
         return;
       if (e.ctrlKey && e.code === "KeyV") return;

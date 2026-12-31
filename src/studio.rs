@@ -159,7 +159,7 @@ pub fn start(path: PathBuf) -> std::io::Result<String> {
     Ok(url)
 }
 
-pub const DEFAULTS:&str="Ctrl+KeyX,Ctrl+Alt+KeyF,Ctrl+Alt+KeyV,Ctrl+Alt+KeyP,Ctrl+Alt+KeyQ,Insert,Ctrl+Alt+KeyS,Ctrl+Alt+KeyG";
+pub const DEFAULTS:&str="Ctrl+KeyX,Ctrl+Alt+KeyF,Ctrl+Alt+KeyV,Ctrl+Alt+KeyP,Ctrl+Alt+KeyQ,Insert,Ctrl+Alt+KeyS,Ctrl+Alt+KeyG,PageUp";
 pub fn parse_keys(spec: &str) -> Result<Vec<(u32, u32)>, usize> {
     let mut out = Vec::new();
     for (i, key) in spec.split(',').enumerate() {
@@ -204,14 +204,37 @@ pub fn parse_keys(spec: &str) -> Result<Vec<(u32, u32)>, usize> {
         }
         out.push((mods, vk));
     }
-    if out.len() != 8 {
+    if out.len() != 9 {
         return Err(0);
     }
     Ok(out)
 }
+fn upgrade_keys(mut spec: String) -> String {
+    if spec.split(',').count() == 8 {
+        for key in [
+            "PageUp",
+            "Ctrl+PageUp",
+            "Alt+PageUp",
+            "Ctrl+Alt+PageUp",
+            "Shift+PageUp",
+            "Ctrl+Shift+PageUp",
+            "Alt+Shift+PageUp",
+            "Ctrl+Alt+Shift+PageUp",
+            "F11",
+        ] {
+            let extended = format!("{spec},{key}");
+            if parse_keys(&extended).is_ok() {
+                spec = extended;
+                break;
+            }
+        }
+    }
+    spec
+}
 pub fn keys() -> String {
     std::fs::read_to_string(root().join("hotkeys.txt"))
         .ok()
+        .map(upgrade_keys)
         .filter(|s| parse_keys(s).is_ok())
         .unwrap_or_else(|| DEFAULTS.into())
 }
@@ -250,6 +273,14 @@ fn change(spec: &str) -> String {
 }
 #[test]
 fn shortcuts() {
+    assert_eq!(parse_keys(DEFAULTS).unwrap()[8], (0, 33));
+    let legacy = DEFAULTS.strip_suffix(",PageUp").unwrap();
+    assert_eq!(upgrade_keys(legacy.into()), DEFAULTS);
+    let custom = legacy.replace("Insert", "PageUp");
+    assert_eq!(
+        upgrade_keys(custom.clone()),
+        format!("{custom},Ctrl+PageUp")
+    );
     assert_eq!(parse_keys(DEFAULTS).unwrap()[5], (0, 45));
     assert_eq!(parse_keys(&DEFAULTS.replace("Insert", "Ctrl+KeyX")), Err(5));
     assert_eq!(parse_keys(&DEFAULTS.replace("Insert", "KeyA")), Err(5));

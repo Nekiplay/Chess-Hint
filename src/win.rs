@@ -9,6 +9,7 @@ use std::{
     path::PathBuf,
     ptr::{null, null_mut},
     sync::{
+        atomic::{AtomicU64, Ordering},
         mpsc::{channel, Receiver, Sender},
         Arc, Mutex,
     },
@@ -47,7 +48,133 @@ fn publish(screen: &Shared, s: &Scene) {
     d.scene = s.clone();
     d.dirty = true;
 }
+struct Play {
+    area: Rect,
+    cells: crate::position::Cells,
+    flip: bool,
+    mv: Move,
+    pressed: Instant,
+}
+
+impl Scene {
+    fn play_request(&self) -> Option<Play> {
+        if self.stale || self.help {
+            return None;
+        }
+        let p = self.pos.as_ref()?;
+        let [hint] = self.hints.as_slice() else {
+            return None;
+        };
+        let mv = *hint.ranked.first()?;
+        if !p.is_learn() && self.mode.exercise().is_none() {
+            let [board] = p.boards.as_slice() else {
+                return None;
+            };
+            let legal = cozy_chess::util::parse_uci_move(board, &mv.to_string()).ok()?;
+            if board.side_to_move() != hint.side || !board.is_legal(legal) {
+                return None;
+            }
+        }
+        Some(Play {
+            area: self.area,
+            cells: p.a,
+            flip: p.flip,
+            mv,
+            pressed: Instant::now(),
+        })
+    }
+}
+
+fn square_center(
+    r: Rect,
+    style: Option<crate::perspective::Style>,
+    flip: bool,
+    sq: Square,
+) -> (i32, i32) {
+    let i = (sq as i32) ^ if flip { 7 } else { 56 };
+    let (dx, dy) = if let Some(t) = style {
+        t.point(
+            r.n,
+            ((i % 8) as f32 + 0.5) / 8.,
+            ((i / 8) as f32 + 0.5) / 8.,
+        )
+    } else {
+        ((i % 8 * 2 + 1) * r.n / 16, (i / 8 * 2 + 1) * r.n / 16)
+    };
+    (r.x + dx, r.y + dy)
+}
+
+fn play_once(s: &Scene, req: &Play, host: HWND) -> bool {
+    let Some(p) = s.pos.as_ref() else {
+        return false;
+    };
+    let r = s.area;
+    if host.is_null()
+        || s.stale
+        || s.help
+        || r != req.area
+        || p.flip != req.flip
+        || p.a != req.cells
+        || req.pressed.elapsed() > Duration::from_millis(350)
+        || owner(r, s.style) != host
+    {
+        return false;
+    }
+    let Some(frame) = grab(r.x, r.y, r.n, s.style.map_or(r.n, |t| t.height(r.n))) else {
+        return false;
+    };
+    let raw = match s.style {
+        Some(t) => t.read(&frame, Some(p), None),
+        None => frame.read(Rect { x: 0, y: 0, n: r.n }),
+    };
+    let Some(mut view) = raw else {
+        return false;
+    };
+    if p.flip {
+        view.reverse();
+    }
+    if view != p.a {
+        return false;
+    }
+    let points = [req.mv.from, req.mv.to].map(|sq| square_center(r, s.style, p.flip, sq));
+    unsafe {
+        let focused = |(x, y)| {
+            GetForegroundWindow() == host
+                && GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) == host
+        };
+        if !points.iter().copied().all(focused) {
+            return false;
+        }
+        for (x, y) in points {
+            if !focused((x, y))
+                || GetAsyncKeyState(VK_LBUTTON as i32) < 0
+                || SetCursorPos(x, y) == 0
+            {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(15));
+            let mut cursor: POINT = zeroed();
+            if !focused((x, y)) || GetCursorPos(&mut cursor) == 0 || cursor.x != x || cursor.y != y
+            {
+                return false;
+            }
+            let clicks = [MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP].map(|flags| {
+                let mut input: INPUT = zeroed();
+                input.r#type = INPUT_MOUSE;
+                input.Anonymous.mi.dwFlags = flags;
+                input
+            });
+            if SendInput(2, clicks.as_ptr(), size_of::<INPUT>() as i32) != 2 {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(35));
+        }
+    }
+    true
+}
+
 enum Action {
+    Play(Play),
     Pick(i32, i32),
     Flip,
     Training,
@@ -75,9 +202,20 @@ fn engine_path() -> Option<PathBuf> {
     }
     Some(path)
 }
-fn worker(rx: Receiver<Job>, tx: Sender<(u64, Result<Vec<Hint>, String>)>) {
+#[derive(Clone, Copy)]
+enum Stage {
+    Quick,
+    Deepening,
+    Done,
+}
+fn worker(
+    rx: Receiver<Job>,
+    tx: Sender<(u64, Stage, Result<Vec<Hint>, String>)>,
+    current: Arc<AtomicU64>,
+) {
     let mut engine = engine_path().and_then(|path| Engine::start(&path).ok());
-    while let Ok(mut job) = rx.recv() {
+    let mut pending = None;
+    while let Some(mut job) = pending.take().or_else(|| rx.recv().ok()) {
         for newer in rx.try_iter() {
             // Speculative analysis must never displace a confirmed request.
             if newer.key.is_some() || job.key.is_none() {
@@ -88,6 +226,7 @@ fn worker(rx: Receiver<Job>, tx: Sender<(u64, Result<Vec<Hint>, String>)>) {
             if let Some(key) = job.key {
                 let _ = tx.send((
                     key,
+                    Stage::Done,
                     Ok(crate::learn::suggestions_context(
                         &learn,
                         &job.boards,
@@ -103,7 +242,11 @@ fn worker(rx: Receiver<Job>, tx: Sender<(u64, Result<Vec<Hint>, String>)>) {
         }
         let Some(e) = engine.as_mut() else {
             if let Some(key) = job.key {
-                let _ = tx.send((key, Err("Не удалось запустить встроенный Stockfish".into())));
+                let _ = tx.send((
+                    key,
+                    Stage::Done,
+                    Err("Не удалось запустить встроенный Stockfish".into()),
+                ));
             }
             continue;
         };
@@ -113,12 +256,62 @@ fn worker(rx: Receiver<Job>, tx: Sender<(u64, Result<Vec<Hint>, String>)>) {
             }
             continue;
         };
-        let result = e.suggestions(&job.boards, job.training).map_err(|_| {
-            engine = None;
-            "Ошибка Stockfish".to_owned()
-        });
-        if tx.send((key, result)).is_err() {
+        let result = e.suggestions(&job.boards, job.training);
+        let failed = result.is_err();
+        let initial = match result.as_deref() {
+            Ok([hint]) if !job.training && job.boards.len() == 1 && hint.ranked.len() > 1 => {
+                Some(hint.clone())
+            }
+            _ => None,
+        };
+        if tx
+            .send((
+                key,
+                if initial.is_some() {
+                    Stage::Quick
+                } else {
+                    Stage::Done
+                },
+                result.map_err(|_| "Ошибка Stockfish".to_owned()),
+            ))
+            .is_err()
+        {
             return;
+        }
+        if failed {
+            engine = None;
+            continue;
+        }
+        if let Some(mut latest) = initial {
+            let mut last_update = Instant::now();
+            let result = e.refine(
+                &job.boards[0],
+                || {
+                    pending = rx.try_recv().ok();
+                    pending.is_some() || current.load(Ordering::Relaxed) != key
+                },
+                |hint| {
+                    let d = hint.depth.unwrap_or(0);
+                    if d > latest.depth.unwrap_or(0)
+                        && last_update.elapsed() >= Duration::from_millis(250)
+                    {
+                        last_update = Instant::now();
+                        let _ = tx.send((key, Stage::Deepening, Ok(vec![hint.clone()])));
+                        latest = hint;
+                    }
+                },
+            );
+            match result {
+                Ok(Some(hint)) if hint.depth >= latest.depth => latest = hint,
+                Err(_) => engine = None,
+                _ => (),
+            }
+            // Keep the deepest displayed result if interrupted by a preview.
+            if current.load(Ordering::Relaxed) == key
+                && tx.send((key, Stage::Done, Ok(vec![latest]))).is_err()
+            {
+                return;
+            }
         }
     }
 }
@@ -209,7 +402,9 @@ impl Recovery {
 fn track(shared: Shared, commands: Receiver<Action>) {
     let (work, rx) = channel();
     let (results, answers) = channel();
-    thread::spawn(move || worker(rx, results));
+    let generation = Arc::new(AtomicU64::new(0));
+    let current = generation.clone();
+    thread::spawn(move || worker(rx, results, current));
 
     crate::studio::init_learn();
     let mut s = Scene {
@@ -221,6 +416,7 @@ fn track(shared: Shared, commands: Receiver<Action>) {
     let mut scan = Instant::now();
     let mut pick = None;
     let mut paused = false;
+    let mut played = None;
     let mut previous = None;
     let mut key = 0;
     let mut ready = None;
@@ -249,12 +445,22 @@ fn track(shared: Shared, commands: Receiver<Action>) {
             force = None;
             scan = now;
             refresh = true;
-            key += 1;
+            key = generation.fetch_add(1, Ordering::Relaxed) + 1;
             ready = None;
             publish(&shared, &s);
         }
         for cmd in commands.try_iter() {
             match cmd {
+                Action::Play(req) => {
+                    if !paused
+                        && !refresh
+                        && played != Some(key)
+                        && play_once(&s, &req, recovery.host)
+                    {
+                        played = Some(key);
+                        previous = None;
+                    }
+                }
                 Action::Pick(x, y) => {
                     pick = Some((x, y));
                     scan = now;
@@ -284,7 +490,7 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                     recovery = Recovery::default();
                     clean = None;
                     previous = None;
-                    key += 1;
+                    key = generation.fetch_add(1, Ordering::Relaxed) + 1;
                 }
                 Action::Help => s.help = !s.help,
             }
@@ -300,7 +506,7 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                 recovery.detach(&mut s);
                 previous = None;
                 clean = None;
-                key += 1;
+                key = generation.fetch_add(1, Ordering::Relaxed) + 1;
                 publish(&shared, &s);
             }
             thread::sleep(Duration::from_millis(60));
@@ -314,11 +520,15 @@ fn track(shared: Shared, commands: Receiver<Action>) {
         if !recovery.host.is_null() && unsafe { IsWindow(recovery.host) == 0 } {
             recovery.host = null_mut();
         }
-        for (id, result) in ready.take().into_iter().chain(answers.try_iter()) {
+        for (id, stage, result) in ready.take().into_iter().chain(answers.try_iter()) {
             if id == key {
                 match result {
                     Ok(h) => {
-                        s.status = if h.is_empty()
+                        s.status = if matches!(stage, Stage::Quick) {
+                            "Быстрая оценка".into()
+                        } else if matches!(stage, Stage::Deepening) {
+                            "Уточнение…".into()
+                        } else if h.is_empty()
                             && (s.mode.exercise().is_some()
                                 || s.pos.as_ref().is_some_and(|p| p.is_learn()))
                         {
@@ -445,7 +655,7 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                                 recovery.detach(&mut s);
                                 recovery.host = owner(area, next);
                             }
-                            key += 1;
+                            key = generation.fetch_add(1, Ordering::Relaxed) + 1;
                             force = None;
                         }
                         clean = None;
@@ -520,7 +730,7 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                         }
                     } else {
                         recovery.detach(&mut s);
-                        key += 1;
+                        key = generation.fetch_add(1, Ordering::Relaxed) + 1;
                         previous = None;
                         clean = None;
                         publish(&shared, &s);
@@ -625,7 +835,7 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                                 }
                             }
                             last_seen = now;
-                            key += 1;
+                            key = generation.fetch_add(1, Ordering::Relaxed) + 1;
                             s.stale = false;
                             s.status = if p.is_learn() || s.mode.exercise().is_some() {
                                 "Анализ…"
@@ -699,7 +909,7 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                 recovery.detach(&mut s);
                 clean = None;
                 previous = None;
-                key += 1;
+                key = generation.fetch_add(1, Ordering::Relaxed) + 1;
                 scan = now;
                 publish(&shared, &s);
             }
@@ -774,19 +984,8 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
     let mut panel = (12, 12);
     if let Some(ref p) = s.pos {
         let center = |sq: Square| {
-            let i = (sq as i32) ^ if p.flip { 7 } else { 56 };
-            if let Some(t) = s.style {
-                let (dx, dy) = t.point(
-                    r.n,
-                    ((i % 8) as f32 + 0.5) / 8.,
-                    ((i / 8) as f32 + 0.5) / 8.,
-                );
-                return (x + dx, y + dy);
-            }
-            (
-                x + (i % 8 * 2 + 1) * r.n / 16,
-                y + (i / 8 * 2 + 1) * r.n / 16,
-            )
+            let (cx, cy) = square_center(r, s.style, p.flip, sq);
+            (cx - ox, cy - oy)
         };
         let b = &p.boards[0];
         for i in 0..8 {
@@ -1067,6 +1266,9 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
             );
         }
         if let Some(h) = s.hints.first() {
+            if let Some(depth) = h.depth.filter(|_| p.boards.len() == 1) {
+                label.push_str(&format!("  Глубина {depth}"));
+            }
             if let Some(cp) = h.score.filter(|_| p.boards.len() == 1) {
                 label.push_str(&format!(
                     "  {:+.2}",
@@ -1193,7 +1395,7 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
             left,
             top,
             right: left + 390,
-            bottom: top + 335,
+            bottom: top + 364,
         };
         let brush = CreateSolidBrush(0x241d19);
         FillRect(dc, &bounds, brush);
@@ -1236,6 +1438,7 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
             ("Insert", "Открыть Studio"),
             ("Ctrl+Alt+G", "Закрыть панель"),
             ("Ctrl+Alt+Q", "Выйти из программы"),
+            ("PageUp", "Сыграть лучший ход"),
         ]
         .iter()
         .enumerate()
@@ -1243,7 +1446,7 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
             let row = top + 81 + i as i32 * 29;
             let key = keys
                 .split(',')
-                .nth([0, 1, 2, 3, 6, 5, 7, 4][i])
+                .nth([0, 1, 2, 3, 6, 5, 7, 4, 8][i])
                 .unwrap_or_default()
                 .replace("Key", "")
                 .replace("Digit", "");
@@ -1368,7 +1571,7 @@ unsafe fn register_keys(hwnd: HWND, spec: &str) -> Result<(), usize> {
     Ok(())
 }
 unsafe fn update_keys(hwnd: HWND, current: &mut String, new: String) -> String {
-    for i in 1..=8 {
+    for i in 1..=9 {
         UnregisterHotKey(hwnd, i);
     }
     let result = register_keys(hwnd, &new);
@@ -1378,7 +1581,7 @@ unsafe fn update_keys(hwnd: HWND, current: &mut String, new: String) -> String {
             *current = new;
             return "ok".into();
         }
-        for i in 1..=8 {
+        for i in 1..=9 {
             UnregisterHotKey(hwnd, i);
         }
     }
@@ -1455,6 +1658,7 @@ pub fn run() {
         let mut msg: MSG = zeroed();
         let mut first = true;
         let mut hovered = None;
+        let mut displayed = Scene::default();
         'main: loop {
             if let Some((new, tx)) = crate::studio::REQUEST.lock().unwrap().take() {
                 let _ = tx.send(update_keys(hwnd, &mut shortcuts, new));
@@ -1476,6 +1680,12 @@ pub fn run() {
                         4 => Action::Pause,
                         5 => break 'main,
                         8 => Action::Help,
+                        9 => {
+                            let Some(request) = displayed.play_request() else {
+                                continue;
+                            };
+                            Action::Play(request)
+                        }
                         6 => {
                             if studio.is_none() {
                                 studio =
@@ -1539,6 +1749,7 @@ pub fn run() {
                     break;
                 }
                 paint(mem, &scene, hovered, w, h, ox, oy);
+                displayed = scene;
 
                 if first {
                     ShowWindow(hwnd, SW_SHOWNOACTIVATE);
@@ -1562,6 +1773,56 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn page_up_uses_the_displayed_move() {
+        use super::*;
+        let b = Board::default();
+        let mv = "e2e4".parse::<Move>().unwrap();
+        let mut scene = Scene {
+            area: Rect {
+                x: -820,
+                y: 20,
+                n: 800,
+            },
+            status: "Быстрая оценка".into(),
+            pos: Position::read(crate::position::cells(&b), None, None),
+            hints: vec![Hint {
+                side: Color::White,
+                mv,
+                ranked: vec![mv],
+                reply: None,
+                score: None,
+                depth: None,
+                plan: vec![],
+            }],
+            ..Default::default()
+        };
+        let request = scene.play_request().unwrap();
+        scene.hints[0].ranked[0] = "d2d4".parse().unwrap();
+        assert_eq!(request.mv, mv);
+        assert_ne!(scene.play_request().unwrap().mv, request.mv);
+        for style in [None, Some(crate::perspective::Style::Lichess)] {
+            for flip in [false, true] {
+                for sq in [mv.from, mv.to] {
+                    let (x, y) = square_center(scene.area, style, flip, sq);
+                    assert_eq!(scene.area.square(x, y, flip), Some(sq));
+                }
+            }
+        }
+        scene.stale = true;
+        assert!(scene.play_request().is_none());
+        scene.stale = false;
+        scene.hints[0].ranked[0] = "e2e5".parse().unwrap();
+        assert!(scene.play_request().is_none());
+        scene.hints[0].ranked[0] = mv;
+        scene
+            .pos
+            .as_mut()
+            .unwrap()
+            .boards
+            .push(b.null_move().unwrap());
+        assert!(scene.play_request().is_none());
+    }
     #[test]
     fn minimize_restore() {
         use super::*;
@@ -1639,10 +1900,44 @@ mod tests {
         }
     }
 
+    fn progressive_stockfish_can_be_interrupted(engine: &mut super::Engine) {
+        use super::*;
+        let b = Board::default();
+        let count = std::cell::Cell::new(0);
+        let mut depth = 0;
+        let result = engine
+            .refine(
+                &b,
+                || count.get() >= 3,
+                |hint| {
+                    assert_eq!(hint.ranked[0], hint.mv);
+                    assert!(b.is_legal(hint.mv));
+                    let next = hint.depth.unwrap();
+                    assert!(next > depth);
+                    depth = next;
+                    count.set(count.get() + 1);
+                },
+            )
+            .unwrap();
+        assert!(result.is_none());
+        assert_eq!(count.get(), 3);
+        let next: Board = "7k/8/5K1R/8/8/8/8/8 b - - 0 1".parse().unwrap();
+        assert_eq!(
+            engine
+                .suggest(&next, false)
+                .unwrap()
+                .unwrap()
+                .mv
+                .to_string(),
+            "h8g8"
+        );
+    }
+
     #[test]
     fn bundled_stockfish() {
         let path = super::engine_path().expect("unpack Stockfish");
         let mut engine = super::Engine::start(&path).expect("UCI handshake");
+        progressive_stockfish_can_be_interrupted(&mut engine);
         for training in [false, true] {
             let b = super::Board::default();
             let hint = engine.suggest(&b, training).unwrap().unwrap();
