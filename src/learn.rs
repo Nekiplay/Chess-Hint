@@ -706,9 +706,12 @@ fn safe_after(a: &Cells, side: Color) -> bool {
     true
 }
 
-fn capture_plan(a: &Cells, side: Color) -> Option<Vec<Move>> {
+// Learn puzzles count white moves with stationary targets. Breadth-first
+// traversal makes the first solution shortest, including quiet setup moves.
+fn shortest_plan(a: &Cells, mode: Mode) -> Option<Vec<Move>> {
     use std::collections::{HashSet, VecDeque};
-    if !a.iter().any(|&c| is_enemy(c, side)) {
+    let side = Color::White;
+    if matches!(mode, Mode::Capture | Mode::Battle) && !a.iter().any(|&c| is_enemy(c, side)) {
         return None;
     }
     let mut nodes: Vec<(Cells, Option<usize>, Option<Move>)> = vec![(*a, None, None)];
@@ -726,7 +729,23 @@ fn capture_plan(a: &Cells, side: Color) -> Option<Vec<Move>> {
             }
             let next_idx = nodes.len();
             nodes.push((m.next, Some(idx), Some(m.mv)));
-            if !m.next.iter().any(|&c| is_enemy(c, side)) {
+            let solved = match mode {
+                Mode::Capture | Mode::Battle => !m.next.iter().any(|&c| is_enemy(c, side)),
+                Mode::Defense => safe_after(&m.next, side),
+                Mode::Check => in_check(&m.next, !side),
+                Mode::Mate if in_check(&m.next, !side) => {
+                    let mut replies = Vec::new();
+                    moves_from(&m.next, !side, None, &mut replies);
+                    // A non-mating check requires a black reply.
+                    if !replies.is_empty() {
+                        continue;
+                    }
+                    true
+                }
+                Mode::Mate => false,
+                _ => unreachable!(),
+            };
+            if solved {
                 let mut plan = Vec::new();
                 let mut cur = Some(next_idx);
                 while let Some(i) = cur {
@@ -738,7 +757,7 @@ fn capture_plan(a: &Cells, side: Color) -> Option<Vec<Move>> {
                 plan.reverse();
                 return Some(plan);
             }
-            if safe_after(&m.next, side) {
+            if mode != Mode::Battle || safe_after(&m.next, side) {
                 queue.push_back(next_idx);
             }
             if nodes.len() >= 200_000 {
@@ -783,74 +802,6 @@ fn ranked_hint(mut moves: Vec<Move>) -> Vec<Hint> {
     }]
 }
 
-fn check_plan(a: &Cells) -> Option<Vec<Move>> {
-    use std::collections::{HashSet, VecDeque};
-    if !has_king(a, Color::Black) {
-        return None;
-    }
-    let mut root = Vec::new();
-    moves_from(a, Color::White, None, &mut root);
-    let checks: Vec<Move> = root
-        .iter()
-        .filter(|m| in_check(&m.next, Color::Black))
-        .map(|m| m.mv)
-        .collect();
-    if let Some(&mv) = checks.first() {
-        return Some(vec![mv]);
-    }
-    let mut nodes: Vec<(Cells, Option<usize>, Option<Move>, usize)> = vec![(*a, None, None, 0)];
-    let mut seen: HashSet<Cells> = HashSet::new();
-    seen.insert(*a);
-    let mut queue = VecDeque::new();
-    queue.push_back(0);
-    while let Some(idx) = queue.pop_front() {
-        let (cells, _, _, depth) = nodes[idx];
-        if depth >= 2 {
-            continue;
-        }
-        let mut moves = Vec::new();
-        moves_from(&cells, Color::White, None, &mut moves);
-        for m in moves {
-            if !seen.insert(m.next) {
-                continue;
-            }
-            let next_idx = nodes.len();
-            nodes.push((m.next, Some(idx), Some(m.mv), depth + 1));
-            if in_check(&m.next, Color::Black) {
-                let mut plan = Vec::new();
-                let mut cur = Some(next_idx);
-                while let Some(i) = cur {
-                    if let Some(mv) = nodes[i].2 {
-                        plan.push(mv);
-                    }
-                    cur = nodes[i].1;
-                }
-                plan.reverse();
-                return Some(plan);
-            }
-            queue.push_back(next_idx);
-            if nodes.len() >= 200_000 {
-                return None;
-            }
-        }
-    }
-    None
-}
-
-fn defense_hints(a: &Cells) -> Vec<Hint> {
-    let mut moves = Vec::new();
-    moves_from(a, Color::White, None, &mut moves);
-    let safe: Vec<Generated> = moves
-        .iter()
-        .filter(|m| safe_after(&m.next, Color::White))
-        .cloned()
-        .collect();
-    let mut pool = if safe.is_empty() { moves } else { safe };
-    let depth = if pool.len() > 24 { 2 } else { 3 };
-    pool.sort_by_key(|m| -search(&m.next, Color::Black, depth - 1, i32::MIN, i32::MAX));
-    ranked_hint(pool.into_iter().map(|m| m.mv).collect())
-}
-
 fn out_of_check_hints(a: &Cells) -> Vec<Hint> {
     let mut moves = Vec::new();
     moves_from(a, Color::White, None, &mut moves);
@@ -858,85 +809,21 @@ fn out_of_check_hints(a: &Cells) -> Vec<Hint> {
     ranked_hint(moves.into_iter().map(|m| m.mv).collect())
 }
 
-fn mate_hints(a: &Cells) -> Vec<Hint> {
-    if !has_king(a, Color::Black) {
-        return Vec::new();
-    }
-    let mut moves = Vec::new();
-    moves_from(a, Color::White, None, &mut moves);
-    let mates: Vec<Move> = moves
-        .into_iter()
-        .filter(|m| {
-            if !in_check(&m.next, Color::Black) {
-                return false;
-            }
-            let mut replies = Vec::new();
-            moves_from(&m.next, Color::Black, None, &mut replies);
-            replies.is_empty()
-        })
-        .map(|m| m.mv)
-        .collect();
-    ranked_hint(mates)
-}
-
 pub fn suggestions_mode(a: &Cells, boards: &[Board], mode: Mode) -> Vec<Hint> {
-    if mode == Mode::Off {
-        return Vec::new();
-    }
-    let stars = a.contains(&b'*');
     let wk = has_king(a, Color::White);
     let bk = has_king(a, Color::Black);
-    let enemy = a.iter().any(|&c| is_enemy(c, Color::White));
-    if stars {
-        return suggestions_with(a, boards, false);
+    match mode {
+        Mode::Off => return suggestions(a, boards),
+        Mode::Capture | Mode::Battle if !bk => (),
+        Mode::Defense if wk && needs_defense(a) => (),
+        Mode::Check | Mode::Mate if bk && !in_check(a, Color::Black) => (),
+        Mode::OutOfCheck if wk && in_check(a, Color::White) => return out_of_check_hints(a),
+        _ => return Vec::new(),
     }
-    if !wk && !bk && enemy {
-        return match mode {
-            Mode::Capture | Mode::Battle => {
-                capture_plan(a, Color::White).map(plan_hint).unwrap_or_default()
-            }
-            _ => Vec::new(),
-        };
-    }
-    if wk && !bk {
-        return match mode {
-            Mode::Defense => defense_hints(a),
-            Mode::OutOfCheck if in_check(a, Color::White) => out_of_check_hints(a),
-            _ => Vec::new(),
-        };
-    }
-    if !wk && bk {
-        return match mode {
-            Mode::Check => check_plan(a).map(plan_hint).unwrap_or_default(),
-            Mode::Mate => mate_hints(a),
-            _ => Vec::new(),
-        };
-    }
-    suggestions_with(a, boards, false)
+    shortest_plan(a, mode).map(plan_hint).unwrap_or_default()
 }
 
-#[cfg(test)]
 pub fn suggestions(a: &Cells, boards: &[Board]) -> Vec<Hint> {
-    suggestions_with(a, boards, false)
-}
-
-pub fn suggestions_with(a: &Cells, boards: &[Board], capture: bool) -> Vec<Hint> {
-    if capture && a.iter().any(|&c| is_enemy(c, Color::White)) {
-        let Some(plan) = capture_plan(a, Color::White) else {
-            return Vec::new();
-        };
-        let Some(&mv) = plan.first() else {
-            return Vec::new();
-        };
-        return vec![Hint {
-            side: Color::White,
-            mv,
-            ranked: vec![mv],
-            reply: None,
-            score: None,
-            plan,
-        }];
-    }
     let mut sides: Vec<Color> = Vec::new();
     for b in boards {
         let side = b.side_to_move();
@@ -977,7 +864,7 @@ pub fn suggestions_with(a: &Cells, boards: &[Board], capture: bool) -> Vec<Hint>
             let mut scored: Vec<(i32, Generated)> = ms
                 .into_iter()
                 .map(|m| {
-                    let mut score = -search(&m.next, !side, depth - 1, i32::MIN, i32::MAX);
+                    let mut score = -search(&m.next, !side, depth - 1, -i32::MAX, i32::MAX);
                     if defend && safe_after(&m.next, side) {
                         score += 1_000_000;
                     }
@@ -1174,7 +1061,9 @@ mod tests {
             }
             let p = Position::read(raw, None, Some(flip)).unwrap();
             assert_eq!(p.a, a);
-            let hints = suggestions_with(&p.a, &p.boards, true);
+            let hints = suggestions_mode(&p.a, &p.boards, Mode::Battle);
+            let fast = suggestions_mode(&p.a, &p.boards, Mode::Capture);
+            assert!(fast[0].plan.len() < 7);
             assert_eq!(hints.len(), 1);
             let plan = &hints[0].plan;
             assert_eq!(plan.len(), 7);
@@ -1204,7 +1093,7 @@ mod tests {
         assert!(!safe_after(&hanging.next, Color::White));
         // A defended capture is safe, so combat levels still solve.
         let b = from_placement("2r5/8/3b4/2P5/8/1P6/2B5/8");
-        let plan = &suggestions_with(&b, &boards(&b), true)[0].plan;
+        let plan = &suggestions_mode(&b, &boards(&b), Mode::Battle)[0].plan;
         assert_eq!(plan.len(), 4);
     }
 
@@ -1254,6 +1143,57 @@ mod tests {
             }));
             assert!(legal.iter().any(|m| m.mv == white.mv));
             assert_eq!(white.mv.to_string(), "d3e5");
+        }
+    }
+
+    #[test]
+    fn training_goals_in_both_orientations() {
+        assert_eq!(Mode::default(), Mode::Off);
+        for (fen, mode, distance) in [
+            ("7*/8/8/8/8/8/8/3Q4", Mode::Capture, 2),
+            ("rr6/3q4/4n3/4P1B1/7P/P7/1B1N1PP1/R5K1", Mode::Defense, 1),
+            ("8/6b1/8/8/q4P2/2KN4/3P4/8", Mode::OutOfCheck, 1),
+            ("7k/8/8/8/8/8/8/R7", Mode::Check, 1),
+            ("7k/8/6Q1/8/8/8/8/6R1", Mode::Mate, 1),
+            ("7k/8/8/8/8/8/8/RR6", Mode::Mate, 2),
+        ] {
+            assert_eq!(Mode::from_key(mode.key()), Some(mode));
+            let a = from_placement(fen);
+            for flip in [false, true] {
+                let mut raw = a;
+                if flip {
+                    raw.reverse();
+                }
+                let p = Position::read_with(raw, None, Some(flip), true).unwrap();
+                assert_eq!(p.a, a);
+                let hints = suggestions_mode(&p.a, &p.boards, mode);
+                let h = &hints[0];
+                assert_eq!(h.plan.len().max(1), distance, "{mode:?}");
+                let mut current = a;
+                for &mv in if h.plan.is_empty() {
+                    std::slice::from_ref(&h.mv)
+                } else {
+                    &h.plan[..]
+                } {
+                    current = moves_free(&current, Color::White, None)
+                        .into_iter()
+                        .find(|m| m.mv == mv)
+                        .unwrap()
+                        .next;
+                }
+                match mode {
+                    Mode::Capture => assert!(!current.contains(&b'*')),
+                    Mode::Defense => assert!(!needs_defense(&current)),
+                    Mode::OutOfCheck => assert!(!in_check(&current, Color::White)),
+                    Mode::Check | Mode::Mate => {
+                        assert!(in_check(&current, Color::Black));
+                        if mode == Mode::Mate {
+                            assert!(moves_free(&current, Color::Black, None).is_empty());
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+            }
         }
     }
 

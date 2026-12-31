@@ -312,10 +312,9 @@
       <label class="split"
         ><span id="show"></span><input type="checkbox" id="guides" checked
       /></label>
-
-
       <label class="split"
-        ><span id="learnLabel"></span><select id="learnMode">
+        ><span id="learnLabel"></span
+        ><select id="learnMode" disabled aria-describedby="learnHelp">
           <option value="off" id="learnOff"></option>
           <option value="capture" id="learnCapture"></option>
           <option value="defense" id="learnDefense"></option>
@@ -324,6 +323,7 @@
           <option value="outofcheck" id="learnOutOfCheck"></option>
           <option value="mate" id="learnMate"></option>
         </select></label>
+      <small id="learnHelp" role="status"></small>
       <label class="split"
         ><span id="theme"></span
         ><select id="skin">

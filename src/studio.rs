@@ -101,8 +101,12 @@ pub fn start(path: PathBuf) -> std::io::Result<String> {
                 "learn" => ("text/plain", learn()),
                 r if method == "POST" && r.starts_with("learn?") => {
                     if let Some(mode) = crate::learn::Mode::from_key(&r[6..]) {
-                        set_learn(mode);
-                        ("text/plain", "ok".into())
+                        let result = if set_learn(mode).is_ok() {
+                            "ok"
+                        } else {
+                            "save failed"
+                        };
+                        ("text/plain", result.into())
                     } else {
                         ("text/plain", "bad mode".into())
                     }
@@ -223,10 +227,12 @@ pub fn init_learn() {
 pub fn learn_mode() -> crate::learn::Mode {
     *LEARN.lock().unwrap()
 }
-pub fn set_learn(mode: crate::learn::Mode) {
-    *LEARN.lock().unwrap() = mode;
-    let _ = std::fs::create_dir_all(root());
-    let _ = std::fs::write(root().join("learn.txt"), mode.key());
+fn set_learn(mode: crate::learn::Mode) -> std::io::Result<()> {
+    let mut current = LEARN.lock().unwrap();
+    std::fs::create_dir_all(root())?;
+    std::fs::write(root().join("learn.txt"), mode.key())?;
+    *current = mode;
+    Ok(())
 }
 pub fn learn() -> String {
     learn_mode().key().into()

@@ -237,6 +237,7 @@ fn track(shared: Shared, commands: Receiver<Action>) {
         let current_mode = crate::studio::learn_mode();
         if s.mode != current_mode {
             s.mode = current_mode;
+            s.last_mover = None;
             s.pos = None;
             s.hints.clear();
             s.status = "Поиск доски…".into();
@@ -315,8 +316,12 @@ fn track(shared: Shared, commands: Receiver<Action>) {
             if id == key {
                 match result {
                     Ok(h) => {
+                        s.status = if h.is_empty() && s.pos.as_ref().is_some_and(|p| p.is_learn()) {
+                            "Решение не найдено".into()
+                        } else {
+                            String::new()
+                        };
                         s.hints = h;
-                        s.status.clear()
                     }
                     Err(msg) => s.status = msg,
                 }
@@ -554,14 +559,12 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                                 s.status.clear();
                                 publish(&shared, &s)
                             }
-                        } else if let Some(mut p) =
-                            Position::read_with(
-                                raw,
-                                s.pos.as_ref().or(recovery.history.as_ref()),
-                                force,
-                                s.mode != crate::learn::Mode::Off,
-                            )
-                        {
+                        } else if let Some(mut p) = Position::read_with(
+                            raw,
+                            s.pos.as_ref().or(recovery.history.as_ref()),
+                            force,
+                            s.mode != crate::learn::Mode::Off,
+                        ) {
                             let prior = s.pos.as_ref().or(recovery.history.as_ref());
                             if prior.is_none_or(|old| old.a != p.a) {
                                 s.last_mover = None;
@@ -816,7 +819,11 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
             }
             SelectObject(dc, old_brush);
         }
-        let limit = if p.boards.len() == 1 || p.is_learn() { 4 } else { 1 };
+        let limit = if p.boards.len() == 1 || p.is_learn() {
+            4
+        } else {
+            1
+        };
         let mut badges = Vec::new();
         for hint in &s.hints {
             let moves: Vec<(Move, usize)> = if hint.plan.is_empty() {
@@ -992,13 +999,10 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
             "Шах"
         } else if p.is_learn() && s.mode == crate::learn::Mode::Mate {
             "Мат"
-        } else if p.is_learn()
-            && matches!(
-                s.mode,
-                crate::learn::Mode::Capture | crate::learn::Mode::Battle
-            )
-        {
-            "Сбор фигур без потерь"
+        } else if p.is_learn() && s.mode == crate::learn::Mode::Battle {
+            "Сражение"
+        } else if p.is_learn() && s.mode == crate::learn::Mode::Capture {
+            "Взятие"
         } else if p.boards.len() == 2 {
             "Обе стороны"
         } else if s.last_mover == Some(Color::White) && b.side_to_move() == Color::Black {

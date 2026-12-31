@@ -46,7 +46,11 @@ function labels() {
     theme: tr("Тема доски", "Board theme"),
     show: tr("Подсказки на доске", "Show hints"),
     learnLabel: tr("Режим обучения", "Learning mode"),
-    learnOff: tr("Выкл", "Off"),
+    learnOff: tr("Лучшие ходы", "Best moves"),
+    learnHelp: tr(
+      "В тренировке оверлей ищет решение за минимум ходов белых.",
+      "In training, the overlay minimizes the number of White’s moves.",
+    ),
     learnCapture: tr("Взятие", "Capture"),
     learnDefense: tr("Защита", "Defense"),
     learnBattle: tr("Сражение", "Battle"),
@@ -470,7 +474,6 @@ $("new").onclick = () => {
   reset();
   go(0);
 };
-$("gear").onclick = () => $("prefs").showModal();
 $("close").onclick = () => $("prefs").close();
 $("player").value = localStorage.player || "w";
 $("player").onchange = () => (localStorage.player = $("player").value);
@@ -479,15 +482,35 @@ $("guides").onchange = () => {
   localStorage.guides = $("guides").checked ? "on" : "off";
   board();
 };
-fetch("learn")
-  .then((r) => r.text())
-  .then((s) => ($("learnMode").value = s.trim() || "off"))
-  .catch(() => {});
-$("learnMode").onchange = () => {
-  fetch("learn?" + $("learnMode").value, {
-    method: "POST",
-  }).catch(() => {});
-};
+const learnMode = $("learnMode");
+let savedMode = "off";
+let savingMode = false;
+async function syncMode(save = false) {
+  if (savingMode) return;
+  savingMode = true;
+  learnMode.disabled = true;
+  try {
+    const response = save
+      ? await fetch("learn?" + learnMode.value, { method: "POST" })
+      : await fetch("learn", { cache: "no-store" });
+    const text = (await response.text()).trim();
+    if (!response.ok || (save && text !== "ok")) throw new Error();
+    const mode = save ? learnMode.value : text;
+    if (![...learnMode.options].some((o) => o.value === mode)) throw new Error();
+    savedMode = mode;
+    labels();
+  } catch {
+    $("learnHelp").textContent = tr(
+      "Не удалось обновить режим обучения. Откройте настройки снова.",
+      "Could not update learning mode. Reopen settings to retry.",
+    );
+  } finally {
+    learnMode.value = savedMode;
+    learnMode.disabled = false;
+    savingMode = false;
+  }
+}
+learnMode.onchange = () => syncMode(true);
 $("skin").value = localStorage.skin || "Jade";
 $("skin").onchange = () => {
   const skin = (localStorage.skin = $("skin").value);
@@ -677,6 +700,7 @@ fetch("keys")
     globalEditor();
   });
 $("gear").onclick = () => {
+  syncMode();
   globalEditor();
   $("prefs").showModal();
 };
