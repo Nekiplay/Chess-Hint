@@ -254,27 +254,43 @@ pub fn moves(a: &Cells, side: Color) -> Vec<Generated> {
     moves_for(a, side, None)
 }
 
+#[cfg(test)]
+pub fn moves_free(a: &Cells, side: Color, only: Option<usize>) -> Vec<Generated> {
+    let mut out = Vec::new();
+    if is_learn(a) {
+        moves_from(a, side, only, &mut out);
+    }
+    out
+}
+
 pub fn transition(a: &Cells, target: &Cells) -> Option<(Color, Move, Generated)> {
     if !is_learn(a) || !is_learn(target) {
         return None;
     }
-    let mut found = None;
-    for side in [Color::White, Color::Black] {
-        let mut all = Vec::new();
-        moves_from(a, side, None, &mut all);
-        if all.iter().any(|m| m.capture) {
-            all.retain(|m| m.capture);
-        }
-        for m in all {
-            if m.next == *target {
-                if found.is_some() {
-                    return None;
+    // Capture puzzles interleave quiet moves with captures. Prefer mandatory
+    // captures for normal Learn positions, then accept any legal piece move.
+    for free in [false, true] {
+        let mut found = None;
+        for side in [Color::White, Color::Black] {
+            let mut all = Vec::new();
+            moves_from(a, side, None, &mut all);
+            if !free && all.iter().any(|m| m.capture) {
+                all.retain(|m| m.capture);
+            }
+            for m in all {
+                if m.next == *target {
+                    if found.is_some() {
+                        return None;
+                    }
+                    found = Some((side, m.mv, m));
                 }
-                found = Some((side, m.mv, m));
             }
         }
+        if found.is_some() {
+            return found;
+        }
     }
-    found
+    None
 }
 
 pub fn board(a: &Cells, turn: Color) -> Option<Board> {
@@ -542,7 +558,89 @@ fn star_plan(a: &Cells, side: Color) -> Option<Vec<Move>> {
     None
 }
 
+// A capture is safe when every opponent reply can be recaptured. Lichess
+// Learn treats an unprotected capture as losing one of the player's pieces.
+fn safe_after(a: &Cells, side: Color) -> bool {
+    let mut replies = Vec::new();
+    moves_from(a, !side, None, &mut replies);
+    for capture in replies.into_iter().filter(|m| m.capture) {
+        let mut recaptures = Vec::new();
+        moves_from(&capture.next, side, None, &mut recaptures);
+        if !recaptures
+            .iter()
+            .any(|m| m.capture && m.mv.to == capture.mv.to)
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn capture_plan(a: &Cells, side: Color) -> Option<Vec<Move>> {
+    use std::collections::{HashSet, VecDeque};
+    if !a.iter().any(|&c| is_enemy(c, side)) {
+        return None;
+    }
+    let mut nodes: Vec<(Cells, Option<usize>, Option<Move>)> = vec![(*a, None, None)];
+    let mut seen: HashSet<Cells> = HashSet::new();
+    seen.insert(*a);
+    let mut queue: VecDeque<usize> = VecDeque::new();
+    queue.push_back(0);
+    while let Some(idx) = queue.pop_front() {
+        let cells = nodes[idx].0;
+        let mut moves = Vec::new();
+        moves_from(&cells, side, None, &mut moves);
+        for m in moves {
+            if !seen.insert(m.next) {
+                continue;
+            }
+            let next_idx = nodes.len();
+            nodes.push((m.next, Some(idx), Some(m.mv)));
+            if !m.next.iter().any(|&c| is_enemy(c, side)) {
+                let mut plan = Vec::new();
+                let mut cur = Some(next_idx);
+                while let Some(i) = cur {
+                    if let Some(mv) = nodes[i].2 {
+                        plan.push(mv);
+                    }
+                    cur = nodes[i].1;
+                }
+                plan.reverse();
+                return Some(plan);
+            }
+            if safe_after(&m.next, side) {
+                queue.push_back(next_idx);
+            }
+            if nodes.len() >= 200_000 {
+                return None;
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
 pub fn suggestions(a: &Cells, boards: &[Board]) -> Vec<Hint> {
+    suggestions_with(a, boards, false)
+}
+
+pub fn suggestions_with(a: &Cells, boards: &[Board], capture: bool) -> Vec<Hint> {
+    if capture && a.iter().any(|&c| is_enemy(c, Color::White)) {
+        let Some(plan) = capture_plan(a, Color::White) else {
+            return Vec::new();
+        };
+        let Some(&mv) = plan.first() else {
+            return Vec::new();
+        };
+        return vec![Hint {
+            side: Color::White,
+            mv,
+            ranked: vec![mv],
+            reply: None,
+            score: None,
+            plan,
+        }];
+    }
     let mut sides: Vec<Color> = Vec::new();
     for b in boards {
         let side = b.side_to_move();
@@ -761,6 +859,50 @@ mod tests {
         let b = from_placement("7*/8/8/8/8/8/8/3Q4");
         let plan = &suggestions(&b, &boards(&b))[0].plan;
         assert_eq!(plan.len(), 2, "queen needs two moves to reach h8");
+    }
+
+    #[test]
+    fn capture_plan_avoids_hanging_and_clears_all_pieces() {
+        let a = from_placement("8/5b2/5p2/3n2p1/8/6Q1/8/8");
+        for flip in [false, true] {
+            let mut raw = a;
+            if flip {
+                raw.reverse();
+            }
+            let p = Position::read(raw, None, Some(flip)).unwrap();
+            assert_eq!(p.a, a);
+            let hints = suggestions_with(&p.a, &p.boards, true);
+            assert_eq!(hints.len(), 1);
+            let plan = &hints[0].plan;
+            assert_eq!(plan.len(), 7);
+            let mut current = a;
+            for &mv in plan {
+                let generated = moves_free(&current, Color::White, None);
+                let m = generated
+                    .into_iter()
+                    .find(|m| m.mv == mv)
+                    .expect("legal plan move");
+                assert!(safe_after(&m.next, Color::White), "{mv} hangs a piece");
+                current = m.next;
+            }
+            assert!(!current.iter().any(|&c| is_enemy(c, Color::White)));
+            let first = hints[0].mv;
+            let quiet = moves_free(&a, Color::White, None)
+                .into_iter()
+                .find(|m| m.mv == first)
+                .unwrap();
+            assert!(!quiet.capture);
+            assert_eq!(transition(&a, &quiet.next).unwrap().1, first);
+        }
+        let hanging = moves_free(&a, Color::White, None)
+            .into_iter()
+            .find(|m| m.mv.to_string() == "g3g5")
+            .unwrap();
+        assert!(!safe_after(&hanging.next, Color::White));
+        // A defended capture is safe, so combat levels still solve.
+        let b = from_placement("2r5/8/3b4/2P5/8/1P6/2B5/8");
+        let plan = &suggestions_with(&b, &boards(&b), true)[0].plan;
+        assert_eq!(plan.len(), 4);
     }
 
     #[test]

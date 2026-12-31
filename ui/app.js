@@ -45,6 +45,7 @@ function labels() {
     choose: tr("Ваш цвет", "Play as"),
     theme: tr("Тема доски", "Board theme"),
     show: tr("Подсказки на доске", "Show hints"),
+    captureLabel: tr("Сбор фигур без потерь", "Show safe capture plan"),
     tip: tr(
       "Нажмите поле и введите сочетание клавиш. Изменения сохраняются автоматически.",
       "Select a field and press a shortcut. Preferences are saved automatically.",
@@ -470,6 +471,15 @@ $("guides").checked = localStorage.guides !== "off";
 $("guides").onchange = () => {
   localStorage.guides = $("guides").checked ? "on" : "off";
   board();
+};
+fetch("capture")
+  .then((r) => r.text())
+  .then((s) => ($("captureMode").checked = s.trim() === "on"))
+  .catch(() => {});
+$("captureMode").onchange = () => {
+  fetch("capture?" + ($("captureMode").checked ? "on" : "off"), {
+    method: "POST",
+  }).catch(() => {});
 };
 $("skin").value = localStorage.skin || "Jade";
 $("skin").onchange = () => {

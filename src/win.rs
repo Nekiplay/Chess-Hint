@@ -32,6 +32,7 @@ struct Scene {
     opening: Option<&'static str>,
     stale: bool,
     training: bool,
+    capture: bool,
     status: String,
     help: bool,
 }
@@ -57,6 +58,7 @@ struct Job {
     key: Option<u64>,
     boards: Vec<Board>,
     training: bool,
+    capture: bool,
     learn: Option<crate::position::Cells>,
 }
 fn engine_path() -> Option<PathBuf> {
@@ -83,7 +85,14 @@ fn worker(rx: Receiver<Job>, tx: Sender<(u64, Result<Vec<Hint>, String>)>) {
         }
         if let Some(learn) = job.learn.take() {
             if let Some(key) = job.key {
-                let _ = tx.send((key, Ok(crate::learn::suggestions(&learn, &job.boards))));
+                let _ = tx.send((
+                    key,
+                    Ok(crate::learn::suggestions_with(
+                        &learn,
+                        &job.boards,
+                        job.capture,
+                    )),
+                ));
             }
             continue;
         }
@@ -199,6 +208,8 @@ fn track(shared: Shared, commands: Receiver<Action>) {
     let (work, rx) = channel();
     let (results, answers) = channel();
     thread::spawn(move || worker(rx, results));
+
+    crate::studio::init_capture();
     let mut s = Scene {
         training: false,
         status: "Поиск доски…".into(),
@@ -223,6 +234,13 @@ fn track(shared: Shared, commands: Receiver<Action>) {
     let mut clean: Option<Image> = None;
     loop {
         let now = Instant::now();
+        let current_capture = crate::studio::capture_mode();
+        if s.capture != current_capture {
+            s.capture = current_capture;
+            refresh = true;
+            key += 1;
+            ready = None;
+        }
         for cmd in commands.try_iter() {
             match cmd {
                 Action::Pick(x, y) => {
@@ -505,6 +523,7 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                                     key: None,
                                     boards: vec![next],
                                     training: s.training,
+                                    capture: s.capture,
                                     learn: old.is_learn().then(|| view),
                                 });
                             }
@@ -582,6 +601,7 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                                 key: Some(key),
                                 boards: p.boards.clone(),
                                 training: s.training,
+                                capture: s.capture,
                                 learn: p.is_learn().then(|| p.a),
                             });
                             clean = Some(frame);
@@ -945,6 +965,8 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
         }
         let status = if s.stale {
             "Последний ход?"
+        } else if s.capture && s.hints.iter().any(|h| !h.plan.is_empty()) {
+            "Сбор фигур без потерь"
         } else if p.boards.len() == 2 {
             "Обе стороны"
         } else if s.last_mover == Some(Color::White) && b.side_to_move() == Color::Black {
@@ -978,6 +1000,12 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
                 ))
             }
             for hint in &s.hints {
+                if !hint.plan.is_empty() {
+                    for (i, m) in hint.plan.iter().enumerate() {
+                        label.push_str(&format!("  {}.{}", i + 1, m));
+                    }
+                    continue;
+                }
                 if p.boards.len() > 1 {
                     let side = if hint.side == Color::White {
                         "Белые"
@@ -989,12 +1017,6 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
                         hint.mv,
                         if s.stale { "?" } else { "" }
                     ));
-                    continue;
-                }
-                if !hint.plan.is_empty() {
-                    for (i, m) in hint.plan.iter().enumerate() {
-                        label.push_str(&format!("  {}.{}", i + 1, m));
-                    }
                     continue;
                 }
                 for (i, m) in hint.ranked.iter().take(limit).enumerate() {

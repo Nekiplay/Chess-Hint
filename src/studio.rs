@@ -4,6 +4,7 @@ use std::{
     io::{BufRead, BufReader, Write},
     net::TcpListener,
     path::PathBuf,
+    sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 pub fn root() -> PathBuf {
@@ -35,6 +36,7 @@ pub fn title() -> String {
 }
 pub fn start(path: PathBuf) -> std::io::Result<String> {
     use std::hash::{BuildHasher, RandomState};
+    init_capture();
     let listener =
         TcpListener::bind("127.0.0.1:43678").or_else(|_| TcpListener::bind("127.0.0.1:0"))?;
     let host = listener.local_addr()?.to_string();
@@ -95,6 +97,15 @@ pub fn start(path: PathBuf) -> std::io::Result<String> {
                 "keys" => ("text/plain", keys()),
                 s if method == "POST" && s.starts_with("keys?") && s.len() < 210 => {
                     ("text/plain", change(&s[5..]))
+                }
+                "capture" => ("text/plain", capture()),
+                "capture?on" if method == "POST" => {
+                    set_capture(true);
+                    ("text/plain", "ok".into())
+                }
+                "capture?off" if method == "POST" => {
+                    set_capture(false);
+                    ("text/plain", "ok".into())
                 }
                 "last" => (
                     "text/plain",
@@ -199,6 +210,27 @@ pub fn keys() -> String {
         .ok()
         .filter(|s| parse_keys(s).is_ok())
         .unwrap_or_else(|| DEFAULTS.into())
+}
+
+static CAPTURE: AtomicBool = AtomicBool::new(false);
+pub fn init_capture() {
+    let on = std::fs::read_to_string(root().join("capture.txt")).is_ok_and(|s| s.trim() == "on");
+    CAPTURE.store(on, Ordering::Relaxed);
+}
+pub fn capture_mode() -> bool {
+    CAPTURE.load(Ordering::Relaxed)
+}
+pub fn set_capture(on: bool) {
+    CAPTURE.store(on, Ordering::Relaxed);
+    let _ = std::fs::create_dir_all(root());
+    let _ = std::fs::write(root().join("capture.txt"), if on { "on" } else { "off" });
+}
+pub fn capture() -> String {
+    if capture_mode() {
+        "on".into()
+    } else {
+        "off".into()
+    }
 }
 pub static REQUEST: std::sync::Mutex<Option<(String, std::sync::mpsc::Sender<String>)>> =
     std::sync::Mutex::new(None);
