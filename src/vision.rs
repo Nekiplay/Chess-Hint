@@ -286,7 +286,20 @@ impl Image {
         cells: &crate::position::Cells,
         flip: bool,
     ) -> Option<cozy_chess::Color> {
-        use cozy_chess::Color;
+        let (_, to) = self.pawn_step(r, cells, flip)?;
+        Some(if cells[to] == b'p' {
+            cozy_chess::Color::White
+        } else {
+            cozy_chess::Color::Black
+        })
+    }
+
+    pub fn pawn_step(
+        &self,
+        r: Rect,
+        cells: &crate::position::Cells,
+        flip: bool,
+    ) -> Option<(usize, usize)> {
         if !self.valid(r) {
             return None;
         }
@@ -332,12 +345,12 @@ impl Image {
             b'p' if to == from + 8
                 || (from / 8 == 1 && to == from + 16 && cells[from + 8] == b'.') =>
             {
-                Some(Color::White)
+                Some((from, to))
             }
             b'P' if from == to + 8
                 || (from / 8 == 6 && from == to + 16 && cells[from - 8] == b'.') =>
             {
-                Some(Color::Black)
+                Some((from, to))
             }
             _ => None,
         }

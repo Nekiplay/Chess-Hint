@@ -60,6 +60,7 @@ struct Job {
     training: bool,
     mode: crate::learn::Mode,
     learn: Option<crate::position::Cells>,
+    context: crate::learn::Context,
 }
 fn engine_path() -> Option<PathBuf> {
     use std::fs;
@@ -87,10 +88,11 @@ fn worker(rx: Receiver<Job>, tx: Sender<(u64, Result<Vec<Hint>, String>)>) {
             if let Some(key) = job.key {
                 let _ = tx.send((
                     key,
-                    Ok(crate::learn::suggestions_mode(
+                    Ok(crate::learn::suggestions_context(
                         &learn,
                         &job.boards,
                         job.mode,
+                        job.context,
                     )),
                 ));
             }
@@ -316,7 +318,10 @@ fn track(shared: Shared, commands: Receiver<Action>) {
             if id == key {
                 match result {
                     Ok(h) => {
-                        s.status = if h.is_empty() && s.pos.as_ref().is_some_and(|p| p.is_learn()) {
+                        s.status = if h.is_empty()
+                            && (s.mode.exercise().is_some()
+                                || s.pos.as_ref().is_some_and(|p| p.is_learn()))
+                        {
                             "Решение не найдено".into()
                         } else {
                             String::new()
@@ -524,6 +529,7 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                     let settled =
                         crate::vision::Settling::ready(&mut previous, raw, &frame, Instant::now());
                     if !settled
+                        && s.mode.exercise().is_none()
                         && force.is_none()
                         && previous.as_ref().is_some_and(|p| p.should_prepare())
                     {
@@ -539,6 +545,7 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                                     training: s.training,
                                     mode: s.mode,
                                     learn: old.is_learn().then(|| view),
+                                    context: Default::default(),
                                 });
                             }
                         }
@@ -559,23 +566,28 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                                 s.status.clear();
                                 publish(&shared, &s)
                             }
-                        } else if let Some(mut p) = Position::read_with(
+                        } else if let Some(mut p) = Position::read_mode(
                             raw,
                             s.pos.as_ref().or(recovery.history.as_ref()),
                             force,
-                            s.mode != crate::learn::Mode::Off,
+                            s.mode,
                         ) {
                             let prior = s.pos.as_ref().or(recovery.history.as_ref());
                             if prior.is_none_or(|old| old.a != p.a) {
                                 s.last_mover = None;
                             }
-                            let transition = prior.and_then(|old| old.transition(&p.a));
+                            let transition = prior
+                                .filter(|_| s.mode.exercise().is_none())
+                                .and_then(|old| old.transition(&p.a));
                             if let Some((before, mv, next)) = transition {
                                 s.last_mover = Some(before.side_to_move());
                                 if !prior.is_some_and(|p| p.is_learn()) && !p.is_learn() {
                                     crate::studio::record(&before, mv, &next);
                                 }
-                            } else if s.style.is_some() && !p.is_learn() {
+                            } else if s.style.is_some()
+                                && !p.is_learn()
+                                && s.mode.exercise().is_none()
+                            {
                                 if let Some(b) = seed
                                     .as_ref()
                                     .filter(|b| prior.is_none() && crate::position::cells(b) == p.a)
@@ -599,7 +611,7 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                             last_seen = now;
                             key += 1;
                             s.stale = false;
-                            s.status = if p.is_learn() {
+                            s.status = if p.is_learn() || s.mode.exercise().is_some() {
                                 "Анализ…"
                             } else if p
                                 .boards
@@ -614,12 +626,20 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                             if !same {
                                 force = None;
                             }
+                            let mut context =
+                                crate::learn::Context::observe(s.mode, &p, prior, &frame, region);
+                            if s.mode == crate::learn::Mode::Castling {
+                                if let Some(old) = prior {
+                                    context.keep_direction(old, &p, &s.hints);
+                                }
+                            }
                             let _ = work.send(Job {
                                 key: Some(key),
                                 boards: p.boards.clone(),
                                 training: s.training,
                                 mode: s.mode,
-                                learn: p.is_learn().then(|| p.a),
+                                learn: (p.is_learn() || s.mode.exercise().is_some()).then(|| p.a),
+                                context,
                             });
                             clean = Some(frame);
 
@@ -941,7 +961,7 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
             DeleteObject(pen);
         };
         let mut notes = Vec::new();
-        if !s.stale && !p.is_learn() {
+        if !s.stale && !p.is_learn() && s.mode.exercise().is_none() {
             for sq in b.pinned() {
                 ring(sq, 0xef79c9);
                 notes.push(format!("Связка {sq}"))
@@ -986,6 +1006,8 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
         }
         let status = if s.stale {
             "Последний ход?"
+        } else if let Some(label) = s.mode.exercise() {
+            label
         } else if p.is_learn()
             && s.mode == crate::learn::Mode::OutOfCheck
             && crate::learn::in_check(&p.a, Color::White)
