@@ -1277,6 +1277,16 @@ mod tests {
             (Setup, "rn4nr/8/8/8/8/8/2NN4/R*4*R", ""),
             (
                 Castling,
+                "rnbqkbnr/pppppppp/8/8/3P4/1PN1PN2/PBPQBPPP/R3K1R1",
+                "e1c1",
+            ),
+            (
+                Castling,
+                "rn1qkbnr/ppp1pppp/3p4/8/2b5/4PN2/PPPP1PPP/RNBQK2R",
+                "d2d3 e1g1",
+            ),
+            (
+                Castling,
                 "rnbqkbnr/pppppppp/8/8/2B5/4PN2/PPPP1PPP/RNBQK2R",
                 "e1g1",
             ),

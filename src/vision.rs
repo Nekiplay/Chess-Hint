@@ -357,6 +357,10 @@ impl Image {
     }
 
     pub fn read(&self, r: Rect) -> Option<[u8; 64]> {
+        self.read_pieces(r, false)
+    }
+
+    pub(crate) fn read_pieces(&self, r: Rect, lichess: bool) -> Option<[u8; 64]> {
         if self.score(r) < 47 {
             return None;
         }
@@ -410,6 +414,11 @@ impl Image {
                         f[j + 1] += (lum - 165).clamp(0, 85) as f32 / 340.;
                     }
                 }
+            }
+            // Lichess arrows and rings can have high contrast but lack
+            // the neutral black or white interior of a chess piece.
+            if lichess && core < 23 {
+                continue;
             }
             if rim_max - rim_min < 24 || (core < 23 && high - low < 48) {
                 continue;

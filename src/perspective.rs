@@ -270,7 +270,7 @@ impl Style {
             return resolve(coach_bases(im, self), old, seed);
         }
         if self == Lichess {
-            let mut a = im.read(Rect { x: 0, y: 0, n })?;
+            let mut a = im.read_pieces(Rect { x: 0, y: 0, n }, true)?;
             let cell = n as f32 / 8.;
             let min_ink = (n * n / 400).max(4);
             for i in 0..64 {
@@ -1121,6 +1121,26 @@ fn slate_bases(im: &Image) -> [i8; 64] {
     })
 }
 
+// A few pixels of drift at the outer ranks can change a piece label.
+// On a flat board the internal grid crossings locate the crop precisely.
+fn lichess_grid_hits(im: &Image, r: Rect) -> i32 {
+    if !im.valid(r) {
+        return 0;
+    }
+    let mut hits = 0;
+    for row in 1..8 {
+        for col in 1..8 {
+            let x = r.x + (col * r.n + 4) / 8;
+            let y = r.y + (row * r.n + 4) / 8;
+            let sign = if (row + col) % 2 == 0 { 1 } else { -1 };
+            for (dx, dy, color) in [(-1, -1, sign), (0, 0, sign), (-1, 0, -sign), (0, -1, -sign)] {
+                hits += i32::from(Lichess.tile(im.at(x + dx, y + dy)) == color);
+            }
+        }
+    }
+    hits
+}
+
 pub fn detect(im: &Image) -> Vec<(Rect, Style)> {
     let mut found = Vec::new();
     for y in 3..im.h - 3 {
@@ -1172,7 +1192,10 @@ pub fn detect(im: &Image) -> Vec<(Rect, Style)> {
                                 y: y + dy - style.point(w, 0.5, 0.5).1,
                                 n: w,
                             };
-                            let score = style.score(im, q);
+                            let mut score = style.score(im, q);
+                            if style == Lichess && score >= 185 {
+                                score += lichess_grid_hits(im, q);
+                            }
                             if score > best.0 {
                                 best = (score, q)
                             }
@@ -2374,5 +2397,47 @@ fn lichess_boards_both_orientations() {
         let hs2 = crate::learn::suggestions(&p2.a, &p2.boards);
         assert_eq!(hs2.len(), 1);
         assert_eq!(hs2[0].mv.to_string(), "f2f7");
+    }
+}
+#[test]
+fn lichess_castling_annotations_are_not_pieces() {
+    for flip in [false, true] {
+        let mut cells = [b'.'; 64];
+        cells[35] = b'Q';
+        let mut im = lichess_board(&cells, flip, 320);
+        if flip {
+            cells.reverse();
+        }
+        // A diagonal arrow across two empty squares ends in a green ring.
+        for y in 0i32..120 {
+            for x in 0i32..120 {
+                let d = (x - 100).pow(2) + (y - 100).pow(2);
+                let pixel = if (17 * 17..=19 * 19).contains(&d) {
+                    lichess_pixel(108, 159, 88)
+                } else if (x - y).abs() < 6 && x < 100 {
+                    lichess_pixel(177, 106, 91)
+                } else {
+                    continue;
+                };
+                let index = ((200 + y) * 320 + 120 + x) as usize;
+                let index = if flip {
+                    im.pixels.len() - 1 - index
+                } else {
+                    index
+                };
+                im.pixels[index] = pixel;
+            }
+        }
+        let mut desktop = Image {
+            w: 330,
+            h: 332,
+            pixels: vec![0; 330 * 332],
+        };
+        for (y, row) in im.pixels.chunks(320).enumerate() {
+            let start = (y + 7) * 330 + 4;
+            desktop.pixels[start..start + 320].copy_from_slice(row);
+        }
+        assert!(detect(&desktop).contains(&(Rect { x: 4, y: 7, n: 320 }, Lichess)));
+        assert_eq!(Lichess.read(&im, None, None), Some(cells));
     }
 }
