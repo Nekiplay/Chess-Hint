@@ -423,14 +423,14 @@ impl ThinkTimer {
         let base = if count == 1 {
             1
         } else if after.status() == GameStatus::Won {
-            3
+            2
         } else {
             let close = hint.gap_cp.is_some_and(|gap| (0..=35).contains(&gap));
-            let seconds = 5 + count.min(48) as u64 / 3 + if close { 4 } else { 0 };
+            let seconds = 2 + count.min(48) as u64 / 8 + if close { 2 } else { 0 };
             if board.fullmove_number() <= 5 {
-                seconds / 3
+                (seconds / 3).clamp(1, 2)
             } else if forcing {
-                seconds * 2 / 3
+                seconds / 2
             } else {
                 seconds
             }
@@ -467,6 +467,16 @@ fn countdown_tracks_position() {
     };
     let timer = ThinkTimer::start(&board, &hint, now).unwrap();
     let initial = timer.left(1500, now);
+    assert_eq!(initial, 2);
+    let middle: Board = "r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/2NP1N2/PPP2PPP/R1BQ1RK1 w kq - 5 6"
+        .parse()
+        .unwrap();
+    let quiet = "c1g5".parse().unwrap();
+    let mut mid_hint = hint.clone();
+    mid_hint.mv = quiet;
+    mid_hint.ranked = vec![quiet];
+    let mid_timer = ThinkTimer::start(&middle, &mid_hint, now).unwrap();
+    assert!((6..=10).contains(&mid_timer.left(1500, now)));
     assert!(timer.left(800, now) > initial && initial > timer.left(2300, now));
     assert_eq!(timer.left(1500, now + Duration::from_secs(2)), initial - 2);
     assert_eq!(timer.left(1500, now + Duration::from_secs(90)), 0);
