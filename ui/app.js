@@ -160,6 +160,69 @@ function opening() {
     name = book.get(rows[k].fen.split(" ")[0]);
   $("opening").textContent = name || "";
 }
+const gradeTip = document.createElement("div");
+gradeTip.id = "gradeTip";
+gradeTip.hidden = true;
+document.body.append(gradeTip);
+let pointer;
+function showGrades() {
+  gradeTip.hidden = true;
+  if (!pointer || !$("guides").checked || !result?.grades) return;
+  const { x, y } = pointer;
+  const square = document.elementFromPoint(x, y)?.dataset.square;
+  if (!square) return;
+  const labels = en
+    ? ["Good move", "Inaccuracy", "Mistake", "Blunder"]
+    : ["Хороший ход", "Неточность", "Ошибка", "Зевок"];
+  const matches = result.grades.filter(({ move }) =>
+    move.slice(2, 4) === square && (!selected || move.startsWith(selected))
+  );
+  if (!matches.length) return;
+  gradeTip.replaceChildren();
+  for (const { move, level } of matches) {
+    const row = document.createElement("div");
+    row.className = "grade" + level;
+    row.textContent = move + " · " + labels[level];
+    gradeTip.append(row);
+  }
+  gradeTip.hidden = false;
+  gradeTip.style.left = Math.max(4, Math.min(x - gradeTip.offsetWidth / 2,
+    innerWidth - gradeTip.offsetWidth - 4)) + "px";
+  gradeTip.style.top = Math.max(4, y - gradeTip.offsetHeight - 14) + "px";
+}
+$("board").addEventListener("pointermove", (e) => {
+  pointer = { x: e.clientX, y: e.clientY };
+  showGrades();
+});
+function hideGrades() {
+  pointer = null;
+  gradeTip.hidden = true;
+}
+$("board").addEventListener("pointerleave", hideGrades);
+window.addEventListener("scroll", hideGrades);
+window.addEventListener("blur", hideGrades);
+function markGrades() {
+  if ($("guides").checked && result?.grades) {
+    for (const { move, level, example } of result.grades) {
+      if (!example || (selected && !move.startsWith(selected))) continue;
+      const cell = $("board").querySelector('[data-square="' + move.slice(2, 4) + '"]');
+      const badge = document.createElement("span");
+      badge.className = "gradeMark grade" + level;
+      badge.textContent = ["", "?!", "?", "??"][level];
+      cell.append(badge);
+    }
+  }
+  showGrades();
+}
+async function loadGrades(id, fen) {
+  const data = await (await fetch("grades?" + fen.replaceAll(" ", "_"))).text();
+  if (id !== generation || !data || data === "error") return;
+  result.grades = data.split("\n").map((line) => {
+    const [move, level, example] = line.split(" ");
+    return { move, level: Number(level), example: example === "1" };
+  });
+  markGrades();
+}
 function board() {
   opening();
   const possible = new Set();
@@ -205,7 +268,7 @@ function board() {
         '" cy="' +
         ((i >> 3) + 0.5) +
         '" r=".36" fill="black"/>';
-  function arrow(a, b, c, rank = 0) {
+  function arrow(a, b, c, rank = 0, best) {
     const i = squares.indexOf(a),
       j = squares.indexOf(b);
     const x = (i % 8) + 0.5,
@@ -214,30 +277,27 @@ function board() {
       dy = (j >> 3) - (i >> 3),
       length = Math.hypot(dx, dy);
     if (!length) return;
+    let shift = 0;
+    if (best?.from === a) {
+      const k = squares.indexOf(best.to);
+      const bx = (k % 8) - (i % 8), by = (k >> 3) - (i >> 3);
+      if (dx * by === dy * bx && dx * bx + dy * by > 0) shift = .18;
+    }
     const l = length - (game.get(b) ? 0.37 : 0.15);
     if (rank) {
       const along = .36 + (l - .36) * .62;
-      const offset = l < .85 ? .26 : 0;
+      const offset = shift || (l < .85 ? .26 : 0);
       const bx = x + (dx * along - dy * offset) / length;
       const by = y + (dy * along + dx * offset) / length;
       badges += `<g transform="translate(${bx} ${by})"><circle r=".155" fill="${c}" stroke="white" stroke-width=".02"/><text text-anchor="middle" y=".075" style="font: bold .215px sans-serif;fill:white">${rank}</text></g>`;
     }
-    arrows +=
-      '<g transform="translate(' +
-      x +
-      " " +
-      y +
-      ") rotate(" +
-      (Math.atan2(dy, dx) * 180) / Math.PI +
-      ')"><path d="M.36 0 H' +
-      (l - 0.1) +
-      '" stroke="' +
-      c +
-      '" stroke-width=".08"/><path d="M' +
-      l +
-      ' 0 l-.17 -.11 v.22Z" fill="' +
-      c +
-      '"/></g>';
+    const main = rank === 1;
+    const head = main ? " 0 l-.22 -.17 v.34Z" : " 0 l-.17 -.11 v.22Z";
+    const angle = (Math.atan2(dy, dx) * 180) / Math.PI;
+    arrows += `<g transform="translate(${x} ${y}) rotate(${angle}) translate(0 ${shift})">
+      <path d="M.36 0 H${l - .1}" stroke="${c}" stroke-width="${main ? ".16" : ".08"}"/>
+      <path d="M${l}${head}" fill="${c}"/></g>`;
+
   }
   for (const [i, s] of squares.entries()) {
     const p = game.get(s),
@@ -279,7 +339,7 @@ function board() {
     );
     for (let i = variants.length - 1; i >= 0; i--) {
       const v = variants[i];
-      arrow(v.from, v.to, "#38606b", i + 2);
+      arrow(v.from, v.to, "#38606b", i + 2, m);
     }
     arrow(m.from, m.to, "#078448", 1);
     line = "1. " + m.san;
@@ -311,6 +371,7 @@ function board() {
     '</mask></defs><g mask="url(#cut)">' +
     ($("guides").checked ? arrows : "") +
     "</g>" + ($("guides").checked ? badges : "") + "</svg>";
+  markGrades();
   $("pv").textContent = line;
   $("patterns").textContent = text.join(" · ") || "—";
 }
@@ -422,6 +483,8 @@ async function draw() {
     }
     result = e;
     board();
+    if (e.move !== "-" && !e.grades)
+      loadGrades(id, game.fen()).catch(() => { /* Keep the main analysis usable. */ });
     if (opponent)
       $("status").textContent +=
         " · Stockfish " + (opponent === "w" ? "♔" : "♚");

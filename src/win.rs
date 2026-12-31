@@ -1,5 +1,6 @@
 use crate::{
     engine::{Engine, Hint},
+    grades::Grade,
     position::Position,
     vision::{Image, Rect},
 };
@@ -1100,7 +1101,44 @@ unsafe fn text(dc: HDC, x: i32, y: i32, s: &str, color: u32, size: i32) {
     SelectObject(dc, old);
     DeleteObject(font);
 }
-unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i32, oy: i32) {
+const GRADE_COLORS: [u32; 4] = [0x94ed86, 0x52dafa, 0x379bff, 0x6565ff];
+
+fn grade_worker(rx: Receiver<Board>, tx: Sender<(Board, Vec<Grade>)>) {
+    let mut engine = None;
+    while let Ok(mut board) = rx.recv() {
+        if let Some(newer) = rx.try_iter().last() {
+            board = newer;
+        }
+        if engine.is_none() {
+            engine = engine_path().and_then(|path| Engine::start(&path).ok());
+            if let Some(e) = engine.as_mut() {
+                if e.send("setoption name Threads value 1").is_err() {
+                    engine = None;
+                }
+            }
+        }
+        let grades = engine
+            .as_mut()
+            .and_then(|e| crate::grades::analyse(e, &board).ok());
+        if grades.is_none() {
+            engine = None;
+        }
+        if tx.send((board, grades.unwrap_or_default())).is_err() {
+            break;
+        }
+    }
+}
+
+unsafe fn paint(
+    dc: HDC,
+    s: &Scene,
+    hover: Option<Square>,
+    grades: &[Grade],
+    w: i32,
+    h: i32,
+    ox: i32,
+    oy: i32,
+) {
     let bg = CreateSolidBrush(KEY);
     FillRect(
         dc,
@@ -1231,11 +1269,42 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
                 } else {
                     0xffb042
                 };
-                let thickness = (r.n / if reply || mv != hint.mv { 210 } else { 118 }).clamp(2, 9);
+                let thickness = if rank == 1 {
+                    (r.n / 60).clamp(5, 18)
+                } else if !reply && mv == hint.mv {
+                    (r.n / 118).clamp(3, 9)
+                } else {
+                    (r.n / 210).clamp(2, 7)
+                };
                 let dx = (z.0 - a.0) as f32;
                 let dy = (z.1 - a.1) as f32;
                 let len = dx.hypot(dy);
                 let unit = (dx / len, dy / len);
+                // Keep the shorter arrowhead visible when two moves share a ray.
+                let parallel = rank > 1
+                    && hint.plan.is_empty()
+                    && hint.ranked.first().is_some_and(|best| {
+                        if best.from != mv.from {
+                            return false;
+                        }
+                        let dest = center(best.to);
+                        let bx = (dest.0 - a.0) as f32;
+                        let by = (dest.1 - a.1) as f32;
+                        (dx * by - dy * bx).abs() < 0.04 * len * bx.hypot(by)
+                            && dx * bx + dy * by > 0.
+                    });
+                let shift = if parallel {
+                    (r.n as f32 * 0.021).clamp(5., 24.)
+                } else {
+                    0.
+                };
+                let offset = |(x, y)| {
+                    (
+                        x - (unit.1 * shift).round() as i32,
+                        y + (unit.0 * shift).round() as i32,
+                    )
+                };
+                let (a, z) = (offset(a), offset(z));
                 let pad = (r.n as f32 * 0.047).min(len * 0.36);
                 let trim = if p.occupied().has(mv.to) || reply {
                     pad
@@ -1299,6 +1368,18 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
                 &rank.to_string(),
                 color,
                 size,
+            );
+        }
+        for g in grades.iter().filter(|g| g.example) {
+            let (cx, cy) = center(g.mv.to);
+            let x = cx - r.n / 19 + (g.level as i32 - 1) * size;
+            text(
+                dc,
+                x,
+                cy - r.n / 19,
+                ["", "?!", "?", "??"][g.level],
+                GRADE_COLORS[g.level],
+                size - 2,
             );
         }
         // Mark forks and pins at the edge, leaving piece centres readable.
@@ -1794,6 +1875,12 @@ pub fn run() {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, mem as isize);
         let mut msg: MSG = zeroed();
         let mut first = true;
+        let (request, jobs) = channel();
+        let (answers, results) = channel();
+        thread::spawn(move || grade_worker(jobs, answers));
+        let mut requested = None;
+        let mut grades = Vec::<Grade>::new();
+        let mut grade_tip = None;
         let mut hovered = None;
         let mut timer: Option<crate::engine::ThinkTimer> = None;
         let mut tooltip = None;
@@ -1906,6 +1993,44 @@ pub fn run() {
                         None => d.scene.area.square(cursor.x, cursor.y, p.flip),
                     }
                 });
+                let active = board.filter(|_| !scene.stale && !scene.hints.is_empty());
+                let mut repaint = false;
+                if requested.as_ref() != active {
+                    requested = active.cloned();
+                    grades.clear();
+                    repaint = true;
+                    if let Some(b) = active {
+                        let _ = request.send(b.clone());
+                    }
+                }
+                for (b, values) in results.try_iter() {
+                    if Some(&b) == active {
+                        grades = values;
+                        repaint = true;
+                    }
+                }
+                let next_grade = current.filter(|_| !scene.help).and_then(|sq| {
+                    let mut lines = Vec::new();
+                    for g in grades.iter().filter(|g| g.mv.to == sq) {
+                        let label = ["Хороший ход", "Неточность", "Ошибка", "Зевок"][g.level];
+                        lines.push((format!(" {} · {label} ", g.mv), GRADE_COLORS[g.level]));
+                    }
+                    if lines.is_empty() {
+                        return None;
+                    }
+                    let mut mon: MONITORINFO = zeroed();
+                    mon.cbSize = size_of::<MONITORINFO>() as u32;
+                    GetMonitorInfoW(MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST), &mut mon);
+                    let bounds = mon.rcMonitor;
+                    let x =
+                        (cursor.x - 94).clamp(bounds.left, (bounds.right - 200).max(bounds.left));
+                    let y = (cursor.y - 12 - 24 * lines.len() as i32).max(bounds.top);
+                    Some((x - ox, y - oy, lines))
+                });
+                if next_grade != grade_tip {
+                    grade_tip = next_grade;
+                    repaint = true;
+                }
                 let tip = timer.as_ref().and_then(|t| {
                     if current.is_none()
                         || scene.help
@@ -1924,7 +2049,7 @@ pub fn run() {
                 });
                 let current = current
                     .filter(|&sq| d.scene.pos.as_ref().unwrap().boards[0].occupied().has(sq));
-                if d.dirty || current != hovered || tooltip != tip {
+                if repaint || d.dirty || current != hovered || tooltip != tip {
                     tooltip = tip;
                     hovered = current;
                     let changed = std::mem::take(&mut d.dirty);
@@ -1938,7 +2063,12 @@ pub fn run() {
                     report("Windows capture exclusion unavailable");
                     break;
                 }
-                paint(mem, &scene, hovered, w, h, ox, oy);
+                paint(mem, &scene, hovered, &grades, w, h, ox, oy);
+                if let Some((x, y, lines)) = &grade_tip {
+                    for (i, (line, color)) in lines.iter().enumerate() {
+                        text(mem, *x, *y + i as i32 * 24, line, *color, 18);
+                    }
+                }
                 if let Some((x, y, rating, left)) = tooltip {
                     text(
                         mem,

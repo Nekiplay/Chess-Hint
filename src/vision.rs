@@ -808,7 +808,7 @@ pub struct Settling {
 }
 
 impl Settling {
-    // At 30 ms per frame this leaves about 120 ms of the stability window.
+    // Start the quick search on the second sample, one frame before confirmation.
     pub fn should_prepare(&self) -> bool {
         self.samples == 2
     }
@@ -823,7 +823,7 @@ impl Settling {
             if s.cells == cells && !frame.board_changed(&s.frame) {
                 s.samples = s.samples.saturating_add(1);
                 return s.samples >= 3
-                    && now.duration_since(s.since) >= std::time::Duration::from_millis(150);
+                    && now.duration_since(s.since) >= std::time::Duration::from_millis(54);
             }
         }
         *state = Some(Self {
@@ -871,8 +871,8 @@ fn moving_pawn_does_not_commit_a_short_move() {
             assert!(!tick(ms, y, "e2e3"))
         }
         assert!(!tick(300, 215, "e2e4"));
-        assert!(!tick(390, 215, "e2e4"));
-        assert!(tick(470, 215, "e2e4"));
+        assert!(!tick(330, 215, "e2e4"));
+        assert!(tick(360, 215, "e2e4"));
     }
 }
 
@@ -887,10 +887,10 @@ fn preview_once_before_confirmation() {
         pixels: vec![0; 160000],
     };
     let b = cozy_chess::Board::default();
-    for (offset, mv) in [(0, "e2e3"), (90, "e2e4")] {
+    for (offset, mv) in [(0, "e2e3"), (60, "e2e4")] {
         let mut next = b.clone();
         next.play(mv.parse().unwrap());
-        for ms in [0, 30, 60, 90, 120, 150] {
+        for ms in [0, 30, 53, 54, 60, 90] {
             let ready = Settling::ready(
                 &mut state,
                 crate::position::cells(&next),
@@ -898,8 +898,8 @@ fn preview_once_before_confirmation() {
                 now + Duration::from_millis(offset + ms),
             );
             assert_eq!(state.as_ref().unwrap().should_prepare(), ms == 30);
-            assert_eq!(ready, ms == 150);
-            if offset == 0 && ms == 60 {
+            assert_eq!(ready, ms >= 54);
+            if offset == 0 && ms == 53 {
                 break;
             }
         }

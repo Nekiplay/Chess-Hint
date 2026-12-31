@@ -126,6 +126,29 @@ pub fn start(path: PathBuf) -> std::io::Result<String> {
                     "text/plain",
                     std::fs::read_to_string(root().join("last.tsv")).unwrap_or_default(),
                 ),
+                r if r.starts_with("grades?") => {
+                    let Ok(b) = r[7..].replace('_', " ").parse::<Board>() else {
+                        continue;
+                    };
+                    if engine.is_none() {
+                        engine = Engine::start(&path).ok()
+                    }
+                    let data = match engine
+                        .as_mut()
+                        .and_then(|e| crate::grades::analyse(e, &b).ok())
+                    {
+                        Some(grades) => grades
+                            .iter()
+                            .map(|g| format!("{} {} {}", g.mv, g.level, u8::from(g.example)))
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                        None => {
+                            engine = None;
+                            "error".into()
+                        }
+                    };
+                    ("text/plain", data)
+                }
                 _ => {
                     let Some(b) = route
                         .strip_prefix("eval?")

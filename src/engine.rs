@@ -6,6 +6,7 @@ use std::{
     sync::mpsc::{self, Receiver, RecvTimeoutError},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+const OVERLAY_MS: u32 = 30;
 const QUICK_MS: u32 = 110;
 const TOTAL_MS: u32 = 300_000;
 
@@ -76,10 +77,10 @@ impl Engine {
         while e.line()?.trim() != "readyok" {}
         Ok(e)
     }
-    fn send(&mut self, s: &str) -> io::Result<()> {
+    pub(crate) fn send(&mut self, s: &str) -> io::Result<()> {
         writeln!(self.child.stdin.as_mut().unwrap(), "{s}")
     }
-    fn line(&mut self) -> io::Result<String> {
+    pub(crate) fn line(&mut self) -> io::Result<String> {
         self.out
             .recv()
             .map_err(|_| io::Error::from(io::ErrorKind::UnexpectedEof))?
@@ -106,7 +107,13 @@ impl Engine {
         }
         let mut hints = Vec::new();
         for board in boards {
-            if let Some(hint) = self.suggest(board, training && boards.len() == 1)? {
+            if let Some(hint) = self.search(
+                board,
+                training && boards.len() == 1,
+                OVERLAY_MS,
+                || false,
+                |_| {},
+            )? {
                 hints.push(hint);
             }
         }
@@ -123,7 +130,7 @@ impl Engine {
         cancelled: impl FnMut() -> bool,
         progress: impl FnMut(Hint),
     ) -> io::Result<Option<Hint>> {
-        self.search(b, false, TOTAL_MS - QUICK_MS, cancelled, progress)
+        self.search(b, false, TOTAL_MS - OVERLAY_MS, cancelled, progress)
     }
 
     fn search(

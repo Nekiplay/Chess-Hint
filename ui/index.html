@@ -40,6 +40,33 @@
     grid-template-columns: 1.55fr 1fr;
     gap: 24px;
   }
+  #gradeTip {
+    position: fixed;
+    pointer-events: none;
+    z-index: 100;
+    background: #142126;
+    border-radius: 8px;
+    padding: 6px 10px;
+    box-shadow: 0 3px 14px #0005;
+    font: 600 14px/1.5 system-ui;
+  }
+  .grade0 { color: #86e2bd; }
+  .grade1 { color: #ffdb66; left: 3%; }
+  .grade2 { color: #ffad63; left: 35%; }
+  .grade3 { color: #ff7777; left: 67%; }
+  .gradeMark {
+    position: absolute;
+    z-index: 1;
+    top: 3%;
+    background: #142126;
+    border-radius: 30%;
+    width: 30%;
+    text-align: center;
+    font: 800 2cqw/1.5 system-ui;
+    -webkit-text-stroke: 0;
+    text-shadow: none;
+    pointer-events: none;
+  }
   #board {
     position: relative;
     display: grid;
