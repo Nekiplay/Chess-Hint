@@ -864,6 +864,82 @@ fn opening_with_last(obs: [i8; 64], marks: &[usize]) -> Option<(Cells, Board)> {
     }
     None
 }
+// Lichess prints rank labels in the opposite tile colour at the top
+// right. The lower halves of 8 and 2 are wider than those of 1 and 7.
+pub fn lichess_flip(im: &Image) -> Option<bool> {
+    let n = im.w;
+    if n < 256 || im.h < n {
+        return None;
+    }
+    let width = |row: i32| -> Option<usize> {
+        // Include antialiased strokes using the midpoint between the
+        // green channels of the two board colours (136 and 217).
+        let ink = if row % 2 == 0 { 1 } else { -1 };
+        let lines: Vec<_> = (row * n / 8..row * n / 8 + n / 36)
+            .map(|y| {
+                (n - n / 52..n)
+                    .filter(|&x| (((im.at(x, y) >> 8) & 255) as i32 - 176) * ink > 0)
+                    .count()
+            })
+            .collect();
+        let top = lines.iter().position(|&w| w != 0)?;
+        let bottom = lines.iter().rposition(|&w| w != 0)?;
+        let height = bottom + 1 - top;
+        if height < 4 || height > n as usize / 44 || top == 0 {
+            return None;
+        }
+        Some(lines[top + height / 2..=bottom].iter().sum::<usize>())
+    };
+    let (a, b, c, d) = (width(0)?, width(1)?, width(6)?, width(7)?);
+    let wider = |x: usize, y: usize| x * 4 >= y * 5 && y > 0;
+    if wider(d, a) && wider(b, c) {
+        Some(true)
+    } else if wider(a, d) && wider(c, b) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+// Validate the highlighted move before using its destination to infer the turn.
+fn lichess_last_move(a: Cells, flip: bool, im: &Image) -> Option<Board> {
+    let marks = im.marked_squares(
+        Rect {
+            x: 0,
+            y: 0,
+            n: im.w,
+        },
+        flip,
+    )?;
+    let mut squares = (0..64).filter(|&i| marks[i]);
+    let (mut from, mut to) = (squares.next()?, squares.next()?);
+    if squares.next().is_some() {
+        return None;
+    }
+    if a[to] == b'.' {
+        std::mem::swap(&mut from, &mut to);
+    }
+    if a[from] != b'.' || a[to] == b'.' {
+        return None;
+    }
+    let mut before = a;
+    before.swap(from, to);
+    let turn = if a[to].is_ascii_uppercase() { "w" } else { "b" };
+    let mut b = format!("{} {turn} - - 0 1", crate::position::placement(&before))
+        .parse::<Board>()
+        .ok()?;
+    let mv = cozy_chess::Move {
+        from: cozy_chess::Square::index(from ^ 56),
+        to: cozy_chess::Square::index(to ^ 56),
+        promotion: None,
+    };
+    if !b.is_legal(mv) {
+        return None;
+    }
+    b.play_unchecked(mv);
+    (cells(&b) == a).then_some(b)
+}
+
 pub fn recorded_opening(a: Cells, flip: bool, im: &Image, style: Style) -> Option<Board> {
     if style == Slate && a.iter().filter(|&&c| c != b'.').count() == 32 {
         let mut marks = highlights(im);
@@ -880,7 +956,13 @@ pub fn recorded_opening(a: Cells, flip: bool, im: &Image, style: Style) -> Optio
             }
         }
     }
-    opening_board(a)
+    opening_board(a).or_else(|| {
+        if style == Lichess {
+            lichess_last_move(a, flip, im)
+        } else {
+            None
+        }
+    })
 }
 fn side(p: u8) -> i8 {
     match p {
@@ -2499,5 +2581,50 @@ fn lichess_checked_king_in_best_moves() {
         assert_eq!(p.boards.len(), 1);
         assert_eq!(p.boards[0].side_to_move(), cozy_chess::Color::Black);
         assert!(p.boards[0].is_legal("h8g7".parse().unwrap()));
+    }
+}
+
+#[test]
+fn lichess_endgame_orientation_and_bishop_turn() {
+    let a = cells(&"8/8/6p1/8/4K3/6kp/4B3/8 b - - 0 1".parse().unwrap());
+    for flip in [false, true] {
+        let mut im = lichess_board(&[b'.'; 64], false, 608);
+        assert_eq!(lichess_flip(&im), None);
+        // Model narrow and wide strokes in the lower half of each rank label.
+        for (row, wide) in [(0, !flip), (1, flip), (6, !flip), (7, flip)] {
+            let ink = if row % 2 == 0 {
+                lichess_pixel(240, 217, 181)
+            } else {
+                lichess_pixel(181, 136, 99)
+            };
+            for y in 5..14 {
+                for x in 0..if wide || y < 9 { 6 } else { 2 } {
+                    im.pixels[(row * 76 + y) * 608 + 599 + x] = ink;
+                }
+            }
+        }
+        let orientation = lichess_flip(&im);
+        assert_eq!(orientation, Some(flip));
+        let mut raw = a;
+        if flip {
+            raw.reverse();
+        }
+        let p = Position::read_mode(raw, None, orientation, crate::learn::Mode::Off).unwrap();
+        assert_eq!(p.a, a);
+        assert_eq!(p.boards.len(), 2);
+        assert!(lichess_last_move(a, flip, &im).is_none());
+        for i in [61, 52] {
+            // f1 to e2
+            let j = if flip { 63 - i } else { i };
+            for y in 0..76 {
+                let start = (j / 8 * 76 + y) * 608 + j % 8 * 76;
+                im.pixels[start..start + 76].fill(0xffcdd26a);
+            }
+        }
+        let b = recorded_opening(a, flip, &im, Lichess).unwrap();
+        assert_eq!(b.side_to_move(), cozy_chess::Color::Black);
+        assert!(b.is_legal("h3h2".parse().unwrap()));
+        assert!(!b.is_legal("h3h4".parse().unwrap()));
+        assert!(b.is_legal("g3f2".parse().unwrap()));
     }
 }
