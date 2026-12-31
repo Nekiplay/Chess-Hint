@@ -558,7 +558,15 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                                 p.a == raw
                             }
                         });
-                        if same && !refresh {
+                        // The last-move tint may settle later than the pieces.
+                        let new_step = same
+                            && s.mode == crate::learn::Mode::EnPassant
+                            && s.pos.as_ref().is_some_and(|p| {
+                                let step = |im: &Image| im.black_double_step(region, &p.a, p.flip);
+                                step(&frame)
+                                    .is_some_and(|to| clean.as_ref().and_then(step) != Some(to))
+                            });
+                        if same && !refresh && !new_step {
                             clean = Some(frame);
                             last_seen = now;
                             if s.stale {
@@ -1058,6 +1066,14 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
                 ))
             }
             for hint in &s.hints {
+                if s.mode == crate::learn::Mode::EnPassant {
+                    let file = hint.mv.to.file();
+                    label = format!(
+                        "Чёрные {file}7–{file}5  →  Белые {}–{}",
+                        hint.mv.from, hint.mv.to
+                    );
+                    continue;
+                }
                 if !hint.plan.is_empty() {
                     for (i, m) in hint.plan.iter().enumerate() {
                         label.push_str(&format!("  {}.{}", i + 1, m));

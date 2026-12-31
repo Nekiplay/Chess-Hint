@@ -1344,6 +1344,60 @@ mod tests {
     }
 
     #[test]
+    fn en_passant_tracks_four_replies_with_a_selected_pawn() {
+        use crate::vision::{Image, Rect};
+        let r = Rect { x: 0, y: 0, n: 320 };
+        for flip in [false, true] {
+            let mode = Mode::EnPassant;
+            let mut a = from_placement("rnbqkbnr/pppppppp/8/2PPP2P/8/8/PP1P1PP1/RNBQKBNR");
+            let mut old = None;
+            let mut selected = None;
+            for (file, expected) in [(1, "c5b6"), (5, "e5f6"), (2, "d5c6"), (6, "h5g6")] {
+                a[8 + file] = b'.';
+                a[24 + file] = b'p';
+                let mut raw = a;
+                if flip {
+                    raw.reverse();
+                }
+                let p = Position::read_mode(raw, old.as_ref(), Some(flip), mode).unwrap();
+                // The opponent responds before the intermediate frame settles.
+                let mut im = Image {
+                    w: r.n,
+                    h: r.n,
+                    pixels: vec![0; 320 * 320],
+                };
+                for y in 0..320 {
+                    for x in 0..320 {
+                        let j = y / 40 * 8 + x / 40;
+                        im.pixels[y * 320 + x] = if Some(j) == selected {
+                            0x656e3c
+                        } else if j == 8 + file || j == 24 + file {
+                            0xcdd26a
+                        } else if (x / 40 + y / 40) % 2 == 0 {
+                            0xf0d9b5
+                        } else {
+                            0xb58863
+                        };
+                    }
+                }
+                if flip {
+                    im.pixels.reverse();
+                }
+                let ctx = Context::observe(mode, &p, old.as_ref(), &im, r);
+                let hints = suggestions_context(&p.a, &p.boards, mode, ctx);
+                assert_eq!(hints.len(), 1);
+                let mv = hints[0].mv;
+                assert_eq!(mv.to_string(), expected);
+                a[mv.from as usize ^ 56] = b'.';
+                a[24 + file] = b'.';
+                a[16 + file] = b'P';
+                selected = Some(16 + file);
+                old = Some(p);
+            }
+        }
+    }
+
+    #[test]
     fn special_moves_cannot_expose_the_king() {
         let a = from_placement("rn1qkbnr/ppp1pppp/3p4/8/2b5/4PN2/PPPP1PPP/RNBQK2R");
         let p = exercises::plan(&a, Mode::Castling, Context::default()).unwrap();

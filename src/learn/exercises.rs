@@ -45,10 +45,7 @@ impl Context {
                         && old.is_some_and(|prev| prev.a == before)
                 })
                 .map(|i| i + 16)
-                .or_else(|| {
-                    let (from, to) = im.pawn_step(r, &p.a, p.flip)?;
-                    (from / 8 == 1 && to == from + 16).then_some(to)
-                });
+                .or_else(|| im.black_double_step(r, &p.a, p.flip));
         }
         // The two lessons starting with the same array use opposite green arrows.
         if mode == Mode::Castling && im.valid(r) {
