@@ -321,7 +321,7 @@ impl Style {
                             total += 1;
                         }
                     }
-                    if white * 10 > total * 3 && white > black {
+                    if white * 50 > total * 23 && white > black {
                         return 1;
                     } else if black * 5 > total * 2 && black > white {
                         return -1;
@@ -1899,8 +1899,8 @@ fn marble_dense_sampling_ignores_piece_heads() {
                 }
             }
             if row > 0. {
-                for v in [0.35, 0.45, 0.55, 0.65, 0.75, 0.85] {
-                    for u in [0.35, 0.5, 0.65] {
+                for v in [0.3, 0.36, 0.42, 0.48] {
+                    for u in [0.3, 0.4, 0.5, 0.6, 0.7] {
                         let (gx, gy) = Marble.point(n, (col + u) / 8., (row - 1. + v) / 8.);
                         for y in gy.saturating_sub(2)..(gy + 3).min(h) {
                             for x in gx.saturating_sub(2)..(gx + 3).min(n) {
