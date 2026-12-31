@@ -13,23 +13,45 @@ pub fn root() -> PathBuf {
         .unwrap_or_else(std::env::temp_dir)
         .join("ChessHint")
 }
-pub fn record(b: &Board, mv: cozy_chess::Move, next: &Board) {
-    let m = cozy_chess::util::display_uci_move(b, mv);
-    let _ = std::fs::create_dir_all(root());
-    let file = root().join("last.tsv");
-    let prior = std::fs::read_to_string(&file).unwrap_or_default();
-    let mut text = if *b != Board::default()
-        && prior
-            .lines()
-            .last()
-            .is_some_and(|s| s.ends_with(&b.to_string()))
-    {
-        prior
-    } else {
-        format!("start\t{b}\n")
-    };
-    text.push_str(&format!("{m}\t{next}\n"));
-    let _ = std::fs::write(file, text);
+static OVERLAY: std::sync::OnceLock<std::sync::atomic::AtomicBool> = std::sync::OnceLock::new();
+fn visibility() -> &'static std::sync::atomic::AtomicBool {
+    OVERLAY.get_or_init(|| {
+        std::sync::atomic::AtomicBool::new(
+            std::fs::read_to_string(root().join("overlay.txt"))
+                .as_deref()
+                .ok()
+                != Some("0"),
+        )
+    })
+}
+pub fn overlay() -> bool {
+    visibility().load(std::sync::atomic::Ordering::Relaxed)
+}
+fn set_overlay(value: &str) -> std::io::Result<()> {
+    std::fs::create_dir_all(root())?;
+    std::fs::write(root().join("overlay.txt"), value)?;
+    visibility().store(value == "1", std::sync::atomic::Ordering::Relaxed);
+    Ok(())
+}
+fn recordings() -> String {
+    let mut ids = std::fs::read_dir(root().join("games"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            entry
+                .file_name()
+                .to_str()?
+                .strip_suffix(".tsv")?
+                .parse::<u128>()
+                .ok()
+        })
+        .collect::<Vec<_>>();
+    ids.sort_unstable_by(|a, b| b.cmp(a));
+    ids.iter()
+        .map(u128::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 pub fn title() -> String {
     format!("ChessHint Studio · {}", std::process::id())
@@ -121,6 +143,27 @@ pub fn start(path: PathBuf) -> std::io::Result<String> {
                     } else {
                         ("text/plain", "bad mode".into())
                     }
+                }
+                "overlay" => ("text/plain", u8::from(overlay()).to_string()),
+                "overlay?0" | "overlay?1" if method == "POST" => (
+                    "text/plain",
+                    if set_overlay(&route[8..]).is_ok() {
+                        "ok"
+                    } else {
+                        "error"
+                    }
+                    .into(),
+                ),
+                "games" => ("text/plain", recordings()),
+                r if r.starts_with("game?") => {
+                    let Ok(id) = r[5..].parse::<u128>() else {
+                        continue;
+                    };
+                    (
+                        "text/plain",
+                        std::fs::read_to_string(root().join("games").join(format!("{id}.tsv")))
+                            .unwrap_or_default(),
+                    )
                 }
                 "last" => (
                     "text/plain",

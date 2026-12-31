@@ -1,8 +1,7 @@
 import { Chess, SQUARES } from "./chess.js";
 const $ = (id) => document.getElementById(id);
 let opponent = "",
-  pending = false,
-  replaying = false;
+  pending = false;
 let en = localStorage.lang === "en",
   flip = false,
   index = 0,
@@ -30,6 +29,10 @@ const key = (e) =>
     .join("+");
 function labels() {
   const names = {
+    archive: tr("Архив", "Archive"),
+    snapshot: tr("Сохранить", "Save"),
+    libraryTitle: tr("Сохранённые партии", "Saved games"),
+    overlayLabel: tr("Подсказки в оверлее", "Overlay hints"),
     new: tr("Новая партия", "New game"),
     replay: tr("Партия Studio", "Studio replay"),
     load: tr("С экрана", "Screen game"),
@@ -104,23 +107,101 @@ function labels() {
     $("keys").append(line);
   }
 }
+let gameId;
+const archiveKey = "chesshint.game.";
+function saveGame(snapshot = false) {
+  gameId ||= crypto.randomUUID();
+  const saved = JSON.stringify({
+    id: gameId, time: Date.now(), index, snapshot,
+    start: rows[0].fen, san: rows.slice(1).map((r) => r.san),
+    opponent, flip,
+  });
+  try {
+    localStorage.setItem(archiveKey + gameId, saved);
+    localStorage.match = saved;
+    $("archiveStatus").textContent = snapshot ? tr("Позиция сохранена", "Position saved") : "";
+  } catch {
+    $("archiveStatus").textContent = tr("Не удалось сохранить партию. Скачайте PGN.", "Save failed. Download the PGN.");
+  }
+}
+function restoreGame(saved, resume = false) {
+  // Validate the entire line before replacing the current game.
+  const next = new Chess(saved.start);
+  const history = [{ fen: next.fen() }];
+  for (const move of saved.san) {
+    const m = next.move(move);
+    history.push({ fen: next.fen(), san: m.san, color: m.color });
+  }
+  rows = history;
+  gameId = resume && !saved.snapshot ? saved.id : null;
+  opponent = resume ? saved.opponent || "" : "";
+  flip = !!saved.flip;
+  go(saved.index ?? rows.length - 1);
+}
+async function loadScreen(route) {
+  const raw = (await (await fetch(route)).text()).trim();
+  if (!raw) throw Error();
+  const [start, ...moves] = raw.split("\n");
+  restoreGame({ start: start.split("\t")[1], san: moves.map(row => apply(row.split("\t")[0])) });
+}
+function loadError() {
+  $("archiveStatus").textContent = tr("Запись недоступна или повреждена", "Recording unavailable or invalid");
+}
+$("archive").onclick = async () => {
+  const list = $("games");
+  list.replaceChildren();
+  $("library").showModal();
+  const items = [];
+  for (const key of Object.keys(localStorage)) {
+    if (!key.startsWith(archiveKey)) continue;
+    try {
+      const saved = JSON.parse(localStorage.getItem(key));
+      const moves = saved.san.slice(0, 6).join(" ");
+      const marker = saved.snapshot ? "★ " + saved.index + "/" : "";
+      items.push({ time: saved.time, label: "Studio · " + marker + saved.san.length + " · " + moves,
+        open: () => restoreGame(saved) });
+    } catch { loadError(); }
+  }
+  try {
+    const screen = await (await fetch("games")).text();
+    for (const id of screen.split("\n").filter(Boolean)) {
+      items.push({ time: Number(id) / 1e6, label: tr("С экрана", "Screen game"),
+        open: () => loadScreen("game?" + id) });
+    }
+  } catch { loadError(); }
+  list.replaceChildren();
+  if (!items.length) list.textContent = tr("Здесь появятся сыгранные партии", "Played games will appear here");
+  for (const item of items.sort((a, b) => b.time - a.time)) {
+    const button = document.createElement("button");
+    button.textContent = new Date(item.time).toLocaleString() + " · " + item.label;
+    button.onclick = async () => {
+      $("library").close();
+      try { await item.open(); } catch { loadError(); }
+    };
+    list.append(button);
+  }
+};
+$("closeLibrary").onclick = () => $("library").close();
+$("snapshot").onclick = () => {
+  const active = gameId;
+  gameId = null;
+  saveGame(true);
+  gameId = active;
+};
 function reset(fen) {
+  gameId = null;
+  selected = "";
   game = new Chess(fen);
   rows = [{ fen: game.fen() }];
   index = 0;
 }
 function append(move) {
   const m = game.move(move);
+  if (index < rows.length - 1) gameId = null;
   rows.length = index + 1;
   rows.push({ fen: game.fen(), san: m.san, color: m.color });
   index++;
-  if (!replaying)
-    localStorage.match = JSON.stringify({
-      start: rows[0].fen,
-      san: rows.slice(1).map((r) => r.san),
-      opponent,
-      flip,
-    });
+  saveGame();
 }
 function apply(uci) {
   return {
@@ -131,7 +212,8 @@ function apply(uci) {
 }
 function go(i) {
   index = Math.min(rows.length - 1, Math.max(i, 0));
-  game = new Chess(rows[index].fen);
+  game = new Chess(rows[0].fen);
+  for (let k = 1; k <= index; k++) game.move(rows[k].san);
   selected = "";
   draw();
 }
@@ -686,21 +768,7 @@ $("begin").onclick = $("bot").onclick = () => {
   reset();
   go(0);
 };
-$("load").onclick = async () => {
-  const raw = (await (await fetch("last")).text()).trim();
-  if (!raw) {
-    $("status").textContent = tr("Пока нет записи", "No recording yet");
-    return;
-  }
-  replaying = true;
-  opponent = "";
-  flip = false;
-  const [start, ...moves] = raw.split("\n");
-  reset(start.split("\t")[1]);
-  for (const row of moves) append(apply(row.split("\t")[0]));
-  go(index);
-  replaying = false;
-};
+$("load").onclick = () => loadScreen("last").catch(loadError);
 $("save").onclick = () => {
   const g = new Chess(rows[0].fen);
   for (const r of rows.slice(1)) g.move(r.san);
@@ -711,7 +779,7 @@ $("save").onclick = () => {
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 };
 document.onkeydown = (e) => {
-  if ($("prefs").open) return;
+  if ($("prefs").open || $("library").open) return;
   const action = Object.keys(bindings).find((id) => bindings[id] === key(e));
   if (action) {
     e.preventDefault();
@@ -722,28 +790,16 @@ labels();
 reset();
 $("replay").onclick = () => {
   if (!localStorage.match) return;
-  const saved = JSON.parse(localStorage.match);
-  replaying = true;
-  opponent = "";
-  reset(saved.start);
-  flip = saved.flip;
-  for (const san of saved.san) append(san);
-  replaying = false;
-  go(0);
+  try { restoreGame({ ...JSON.parse(localStorage.match), index: 0 }); }
+  catch { loadError(); }
 };
 if (localStorage.match) {
   try {
     const saved = JSON.parse(localStorage.match);
-    reset(saved.start);
-    opponent = saved.opponent;
-    flip = saved.flip;
-    for (const san of saved.san) append(san);
-  } catch {
-    reset();
-    opponent = "";
-  }
-}
-draw();
+    restoreGame(saved, true);
+    if (!saved.id) saveGame();
+  } catch { reset(); draw(); loadError(); }
+} else draw();
 
 const defaults =
   "Ctrl+KeyX,Ctrl+Alt+KeyF,Ctrl+Alt+KeyV,Ctrl+Alt+KeyP,Ctrl+Alt+KeyQ,Insert,Ctrl+Alt+KeyS,Ctrl+Alt+KeyG,PageUp";
@@ -772,7 +828,7 @@ function globalEditor() {
         "Памятка",
         "Сыграть лучший ход",
       ];
-  $("overlay").textContent = tr("Сочетания оверлея", "Overlay shortcuts");
+  $("overlayKeys").textContent = tr("Сочетания оверлея", "Overlay shortcuts");
   $("commit").textContent = tr("Применить", "Apply");
   $("defaults").textContent = tr("Сбросить", "Reset");
   $("note").textContent = tr(
@@ -856,7 +912,25 @@ fetch("keys")
     globalKeys = s.split(",");
     globalEditor();
   });
+const overlay = $("overlay");
+async function syncOverlay(save = false) {
+  overlay.disabled = true;
+  $("overlayStatus").textContent = "";
+  try {
+    const response = save
+      ? await fetch("overlay?" + Number(overlay.checked), { method: "POST" })
+      : await fetch("overlay");
+    const text = await response.text();
+    if (save ? text !== "ok" : !["0", "1"].includes(text)) throw Error();
+    if (!save) overlay.checked = text === "1";
+  } catch {
+    if (save) overlay.checked = !overlay.checked;
+    $("overlayStatus").textContent = tr("Ошибка настройки оверлея", "Overlay settings error");
+  } finally { overlay.disabled = false; }
+}
+overlay.onchange = () => syncOverlay(true);
 $("gear").onclick = () => {
+  syncOverlay();
   syncMode();
   syncRating();
   syncMouse();

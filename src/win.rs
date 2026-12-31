@@ -524,6 +524,7 @@ fn minimized(hwnd: HWND) -> bool {
 struct Recovery {
     host: HWND,
     history: Option<Position>,
+    line: crate::history::History,
     suspended: bool,
 }
 impl Recovery {
@@ -593,6 +594,7 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                     if !paused
                         && !refresh
                         && played != Some(key)
+                        && crate::studio::overlay()
                         && play_once(&s, &req, recovery.host)
                     {
                         played = Some(key);
@@ -818,10 +820,11 @@ fn track(shared: Shared, commands: Receiver<Action>) {
             if let Some(frame) = grab(r.x, r.y, r.n, s.style.map_or(r.n, |t| t.height(r.n))) {
                 let region = Rect { x: 0, y: 0, n: r.n };
                 let sample = match s.style {
-                    Some(t) => t.read(
+                    Some(t) => t.read_history(
                         &frame,
                         s.pos.as_ref().or(recovery.history.as_ref()),
                         seed.as_ref(),
+                        recovery.line.boards(),
                     ),
                     None => frame.read(region),
                 };
@@ -922,10 +925,9 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                                 s.status.clear();
                                 publish(&shared, &s)
                             }
-                        } else if let Some(mut p) = Position::read_mode(
-                            raw,
-                            s.pos.as_ref().or(recovery.history.as_ref()),
-                            force.or_else(|| {
+                        } else {
+                            let prior = s.pos.as_ref().or(recovery.history.as_ref());
+                            let orientation = force.or_else(|| {
                                 if s.style == Some(crate::perspective::Style::Lichess)
                                     && s.mode == crate::learn::Mode::Off
                                 {
@@ -933,94 +935,105 @@ fn track(shared: Shared, commands: Receiver<Action>) {
                                 } else {
                                     None
                                 }
-                            }),
-                            s.mode,
-                        ) {
-                            let prior = s.pos.as_ref().or(recovery.history.as_ref());
-                            if prior.is_none_or(|old| old.a != p.a) {
-                                s.last_mover = None;
-                            }
-                            let transition = prior
-                                .filter(|_| s.mode.exercise().is_none())
-                                .and_then(|old| old.transition(&p.a));
-                            if let Some((before, mv, next)) = transition {
-                                s.last_mover = Some(before.side_to_move());
-                                if !prior.is_some_and(|p| p.is_learn()) && !p.is_learn() {
-                                    crate::studio::record(&before, mv, &next);
-                                }
-                            } else if s.style.is_some()
-                                && !p.is_learn()
-                                && s.mode.exercise().is_none()
+                            });
+                            let saved = prior
+                                .filter(|_| s.mode == crate::learn::Mode::Off)
+                                .and_then(|old| recovery.line.restore(raw, old, orientation));
+                            let restored = saved.is_some();
+                            if let Some(mut p) = saved
+                                .or_else(|| Position::read_mode(raw, prior, orientation, s.mode))
                             {
-                                if let Some(b) = seed
-                                    .as_ref()
-                                    .filter(|b| prior.is_none() && crate::position::cells(b) == p.a)
+                                if prior.is_none_or(|old| old.a != p.a) {
+                                    s.last_mover = None;
+                                }
+                                let transition = prior
+                                    .filter(|_| !restored && s.mode.exercise().is_none())
+                                    .and_then(|old| old.transition(&p.a));
+                                if let Some((before, mv, next)) = transition {
+                                    s.last_mover = Some(before.side_to_move());
+                                    if !prior.is_some_and(|p| p.is_learn()) && !p.is_learn() {
+                                        if recovery.line.record(&before, mv, &next).is_err() {
+                                            report("Could not save game history");
+                                        }
+                                    }
+                                } else if s.style.is_some()
+                                    && !p.is_learn()
+                                    && s.mode.exercise().is_none()
                                 {
-                                    p.boards = vec![b.clone()]
+                                    if let Some(b) = seed.as_ref().filter(|b| {
+                                        prior.is_none() && crate::position::cells(b) == p.a
+                                    }) {
+                                        p.boards = vec![b.clone()]
+                                    } else if p.boards.len() == 2 {
+                                        if let Some(b) = crate::perspective::recorded_opening(
+                                            p.a,
+                                            p.flip,
+                                            &frame,
+                                            s.style.unwrap(),
+                                        ) {
+                                            p.boards = vec![b]
+                                        }
+                                    }
                                 } else if p.boards.len() == 2 {
-                                    if let Some(b) = crate::perspective::recorded_opening(
-                                        p.a,
-                                        p.flip,
-                                        &frame,
-                                        s.style.unwrap(),
-                                    ) {
-                                        p.boards = vec![b]
+                                    if let Some(side) = frame.pawn_turn(region, &p.a, p.flip) {
+                                        p.boards.retain(|b| b.side_to_move() == side);
                                     }
                                 }
-                            } else if p.boards.len() == 2 {
-                                if let Some(side) = frame.pawn_turn(region, &p.a, p.flip) {
-                                    p.boards.retain(|b| b.side_to_move() == side);
+                                last_seen = now;
+                                key = generation.fetch_add(1, Ordering::Relaxed) + 1;
+                                s.stale = false;
+                                s.status = if p.is_learn() || s.mode.exercise().is_some() {
+                                    "Анализ…"
+                                } else if p
+                                    .boards
+                                    .iter()
+                                    .all(|b| b.status() != cozy_chess::GameStatus::Ongoing)
+                                {
+                                    "Партия завершена"
+                                } else {
+                                    "Анализ…"
                                 }
-                            }
-                            last_seen = now;
-                            key = generation.fetch_add(1, Ordering::Relaxed) + 1;
-                            s.stale = false;
-                            s.status = if p.is_learn() || s.mode.exercise().is_some() {
-                                "Анализ…"
-                            } else if p
-                                .boards
-                                .iter()
-                                .all(|b| b.status() != cozy_chess::GameStatus::Ongoing)
-                            {
-                                "Партия завершена"
-                            } else {
-                                "Анализ…"
-                            }
-                            .into();
-                            if !same {
-                                force = None;
-                            }
-                            let mut context =
-                                crate::learn::Context::observe(s.mode, &p, prior, &frame, region);
-                            if s.mode == crate::learn::Mode::Castling {
-                                if let Some(old) = prior {
-                                    context.keep_direction(old, &p, &s.hints);
+                                .into();
+                                if !same {
+                                    force = None;
                                 }
-                            }
-                            let _ = work.send(Job {
-                                key: Some(key),
-                                boards: p.boards.clone(),
-                                training: s.training,
-                                mode: s.mode,
-                                learn: (p.is_learn() || s.mode.exercise().is_some()).then(|| p.a),
-                                context,
-                            });
-                            clean = Some(frame);
+                                let mut context = crate::learn::Context::observe(
+                                    s.mode, &p, prior, &frame, region,
+                                );
+                                if s.mode == crate::learn::Mode::Castling {
+                                    if let Some(old) = prior {
+                                        context.keep_direction(old, &p, &s.hints);
+                                    }
+                                }
+                                let _ = work.send(Job {
+                                    key: Some(key),
+                                    boards: p.boards.clone(),
+                                    training: s.training,
+                                    mode: s.mode,
+                                    learn: (p.is_learn() || s.mode.exercise().is_some())
+                                        .then(|| p.a),
+                                    context,
+                                });
+                                clean = Some(frame);
 
-                            if prior.is_none() || p.a == crate::position::cells(&Board::default()) {
-                                s.opening = None
+                                if restored
+                                    || prior.is_none()
+                                    || p.a == crate::position::cells(&Board::default())
+                                {
+                                    s.opening = None
+                                }
+                                if let Some(name) = crate::position::opening_name(&p.a) {
+                                    s.opening = Some(name)
+                                }
+                                recovery.history = None;
+                                if recovery.host.is_null() {
+                                    recovery.host = owner(r, s.style);
+                                }
+                                s.pos = Some(p);
+                                s.hints.clear();
+                                refresh = false;
+                                publish(&shared, &s);
                             }
-                            if let Some(name) = crate::position::opening_name(&p.a) {
-                                s.opening = Some(name)
-                            }
-                            recovery.history = None;
-                            if recovery.host.is_null() {
-                                recovery.host = owner(r, s.style);
-                            }
-                            s.pos = Some(p);
-                            s.hints.clear();
-                            refresh = false;
-                            publish(&shared, &s);
                         }
                     }
                     if settled && s.pos.is_none() && !s.status.starts_with("Доска найдена")
@@ -1902,6 +1915,7 @@ pub fn run() {
         let mut timer: Option<crate::engine::ThinkTimer> = None;
         let mut tooltip = None;
         let mut displayed = Scene::default();
+        let mut visible = crate::studio::overlay();
         let mut premove = crate::studio::premove();
         let hook = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), inst, 0);
         if hook.is_null() {
@@ -1980,6 +1994,11 @@ pub fn run() {
             let cursor_ok = GetCursorPos(&mut cursor) != 0;
             let next = {
                 let mut d = shared.lock().unwrap();
+                let show = crate::studio::overlay();
+                if show != visible {
+                    visible = show;
+                    d.dirty = true;
+                }
                 let enabled = crate::studio::premove();
                 if enabled != premove {
                     premove = enabled;
@@ -2002,7 +2021,7 @@ pub fn run() {
                     }
                 }
                 let current = d.scene.pos.as_ref().and_then(|p| {
-                    if !cursor_ok || d.scene.stale {
+                    if !visible || !cursor_ok || d.scene.stale {
                         return None;
                     }
                     match d.scene.style {
@@ -2010,7 +2029,7 @@ pub fn run() {
                         None => d.scene.area.square(cursor.x, cursor.y, p.flip),
                     }
                 });
-                let active = board.filter(|_| !scene.stale && !scene.hints.is_empty());
+                let active = board.filter(|_| visible && !scene.stale && !scene.hints.is_empty());
                 let mut repaint = false;
                 if requested.as_ref() != active {
                     requested = active.cloned();
@@ -2068,7 +2087,13 @@ pub fn run() {
                     tooltip = tip;
                     hovered = current;
                     let changed = std::mem::take(&mut d.dirty);
-                    Some((d.scene.clone(), changed))
+                    let mut view = d.scene.clone();
+                    if !visible {
+                        view.pos = None;
+                        view.hints.clear();
+                        view.status.clear();
+                    }
+                    Some((view, changed))
                 } else {
                     None
                 }

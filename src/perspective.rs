@@ -259,6 +259,17 @@ impl Style {
         hits
     }
     pub fn read(self, im: &Image, old: Option<&Position>, seed: Option<&Board>) -> Option<Cells> {
+        self.read_history(im, old, seed, &[])
+    }
+
+    pub fn read_history(
+        self,
+        im: &Image,
+        old: Option<&Position>,
+        seed: Option<&Board>,
+        history: &[Board],
+    ) -> Option<Cells> {
+        let resolve = |obs, old, seed| resolve_history(obs, old, seed, history);
         if matches!(self, Photo(_)) {
             return None;
         }
@@ -611,7 +622,16 @@ fn captured_openings() {
     }
 }
 
+#[cfg(test)]
 fn resolve(obs: [i8; 64], old: Option<&Position>, seed: Option<&Board>) -> Option<Cells> {
+    resolve_history(obs, old, seed, &[])
+}
+fn resolve_history(
+    obs: [i8; 64],
+    old: Option<&Position>,
+    seed: Option<&Board>,
+    history: &[Board],
+) -> Option<Cells> {
     let mut best = None;
     let mut error = 3;
     let mut ambiguous = false;
@@ -706,6 +726,23 @@ fn resolve(obs: [i8; 64], old: Option<&Position>, seed: Option<&Board>) -> Optio
     }
     if error > 0 {
         if let Some(p) = old {
+            // Older positions require an exact and unique occupancy match.
+            let mut saved = None;
+            for board in history {
+                let mut a = cells(board);
+                if p.flip {
+                    a.reverse();
+                }
+                if a.map(side) == obs {
+                    if saved.is_some_and(|s| s != a) {
+                        return None;
+                    }
+                    saved = Some(a);
+                }
+            }
+            if saved.is_some() {
+                return saved;
+            }
             if let Some(a) = p.alternate_observation(obs) {
                 return Some(a);
             }
@@ -2626,5 +2663,35 @@ fn lichess_endgame_orientation_and_bishop_turn() {
         assert!(b.is_legal("h3h2".parse().unwrap()));
         assert!(!b.is_legal("h3h4".parse().unwrap()));
         assert!(b.is_legal("g3f2".parse().unwrap()));
+    }
+}
+
+#[test]
+fn earlier_occupancy_recovers_a_captured_piece() {
+    let mut board = Board::default();
+    for uci in ["e2e4", "d7d5", "e4d5", "d8d5", "b1c3"] {
+        board.play(uci.parse().unwrap());
+    }
+    let before = board.clone();
+    board.play("d5d2".parse().unwrap());
+    for flip in [false, true] {
+        let mut target = cells(&before);
+        if flip {
+            target.reverse();
+        }
+        let prior = Position {
+            a: cells(&board),
+            boards: vec![board.clone()],
+            flip,
+        };
+        assert_eq!(
+            resolve_history(
+                target.map(side),
+                Some(&prior),
+                None,
+                std::slice::from_ref(&before)
+            ),
+            Some(target)
+        );
     }
 }

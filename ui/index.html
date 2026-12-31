@@ -239,7 +239,9 @@
   dialog select {
     padding: 6px 10px;
   }
-  #guides {
+  #games { display: grid; gap: 8px; margin-top: 12px; }
+  #games button { text-align: left; white-space: normal; }
+  #overlay, #guides {
     width: auto;
   }
   #board div.d {
@@ -311,9 +313,14 @@
     <section>
       <div class="split">
         <h3 id="moves"></h3>
-        <button id="save">PGN ↓</button>
+        <nav><button id="archive"></button><button id="snapshot"></button><button id="save">PGN ↓</button></nav>
       </div>
       <div id="list"></div>
+      <small id="archiveStatus" role="status"></small>
+      <dialog id="library">
+        <div class="split"><h3 id="libraryTitle"></h3><button id="closeLibrary">✕</button></div>
+        <div id="games"></div>
+      </dialog>
     </section>
     <section>
       <div class="split">
@@ -340,6 +347,10 @@
       <label class="split"
         ><span id="show"></span><input type="checkbox" id="guides" checked
       /></label>
+      <label class="split">
+        <span id="overlayLabel"></span><input type="checkbox" id="overlay" disabled />
+      </label>
+      <small id="overlayStatus" role="status"></small>
       <label class="split">
         <span id="mouseLabel"></span>
         <select id="mouseMode" disabled>
@@ -387,7 +398,7 @@
           <option>Slate</option>
         </select></label
       >
-      <h3 id="overlay"></h3>
+      <h3 id="overlayKeys"></h3>
       <div id="global"></div>
       <small id="note"></small>
       <nav><button id="commit"></button><button id="defaults"></button></nav>
