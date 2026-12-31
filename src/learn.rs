@@ -723,6 +723,14 @@ fn shortest_plan(a: &Cells, mode: Mode) -> Option<Vec<Move>> {
         let cells = nodes[idx].0;
         let mut moves = Vec::new();
         moves_from(&cells, side, None, &mut moves);
+        // Break ties at the root by rescuing an exposed piece first.
+        if idx == 0 && mode == Mode::Defense {
+            moves.sort_by_cached_key(|m| {
+                let from = m.mv.from as usize ^ 56;
+                let exposed = attacked(a, from, !side) && !attacked(a, from, side);
+                (!exposed, value(a[from]))
+            });
+        }
         for m in moves {
             if !seen.insert(m.next) {
                 continue;
@@ -815,7 +823,7 @@ pub fn suggestions_mode(a: &Cells, boards: &[Board], mode: Mode) -> Vec<Hint> {
     match mode {
         Mode::Off => return suggestions(a, boards),
         Mode::Capture | Mode::Battle if !bk => (),
-        Mode::Defense if wk && needs_defense(a) => (),
+        Mode::Defense if needs_defense(a) => (),
         Mode::Check | Mode::Mate if bk && !in_check(a, Color::Black) => (),
         Mode::OutOfCheck if wk && in_check(a, Color::White) => return out_of_check_hints(a),
         _ => return Vec::new(),
@@ -1143,6 +1151,29 @@ mod tests {
             }));
             assert!(legal.iter().any(|m| m.mv == white.mv));
             assert_eq!(white.mv.to_string(), "d3e5");
+        }
+    }
+
+    #[test]
+    fn defense_without_kings_protects_the_rook_and_knight() {
+        let a = from_placement("8/3q4/8/1N3R2/8/2PB4/8/8");
+        for flip in [false, true] {
+            let mut raw = a;
+            if flip {
+                raw.reverse();
+            }
+            let p = Position::read_with(raw, None, Some(flip), true).unwrap();
+            assert_eq!(p.a, a);
+            let hints = suggestions_mode(&p.a, &p.boards, Mode::Defense);
+            assert_eq!(hints.len(), 1);
+            let hint = &hints[0];
+            assert_eq!(hint.plan, [hint.mv]);
+            assert_eq!(hint.mv.to_string(), "d3e4");
+            let defense = moves_free(&a, Color::White, None)
+                .into_iter()
+                .find(|m| m.mv == hint.mv)
+                .unwrap();
+            assert!(!needs_defense(&defense.next));
         }
     }
 
