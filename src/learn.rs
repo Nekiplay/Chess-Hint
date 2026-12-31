@@ -503,6 +503,45 @@ fn star_rank(a: &Cells, side: Color, ms: Vec<Generated>) -> Vec<Generated> {
     scored.into_iter().map(|(_, m)| m).collect()
 }
 
+fn star_plan(a: &Cells, side: Color) -> Option<Vec<Move>> {
+    use std::collections::{HashSet, VecDeque};
+    if !a.contains(&b'*') || a.iter().any(|&c| is_own(c, !side)) {
+        return None;
+    }
+    let mut nodes: Vec<(Cells, Option<usize>, Option<Move>)> = vec![(*a, None, None)];
+    let mut seen: HashSet<Cells> = HashSet::new();
+    seen.insert(*a);
+    let mut queue: VecDeque<usize> = VecDeque::new();
+    queue.push_back(0);
+    while let Some(idx) = queue.pop_front() {
+        let cells = nodes[idx].0;
+        for m in moves(&cells, side) {
+            if !seen.insert(m.next) {
+                continue;
+            }
+            let next_idx = nodes.len();
+            nodes.push((m.next, Some(idx), Some(m.mv)));
+            if !m.next.contains(&b'*') {
+                let mut plan = Vec::new();
+                let mut cur = Some(next_idx);
+                while let Some(i) = cur {
+                    if let Some(mv) = nodes[i].2 {
+                        plan.push(mv);
+                    }
+                    cur = nodes[i].1;
+                }
+                plan.reverse();
+                return Some(plan);
+            }
+            if nodes.len() >= 500_000 {
+                return None;
+            }
+            queue.push_back(next_idx);
+        }
+    }
+    None
+}
+
 pub fn suggestions(a: &Cells, boards: &[Board]) -> Vec<Hint> {
     let mut sides: Vec<Color> = Vec::new();
     for b in boards {
@@ -517,6 +556,21 @@ pub fn suggestions(a: &Cells, boards: &[Board]) -> Vec<Hint> {
     let has_stars = a.contains(&b'*');
     let mut hints = Vec::new();
     for side in sides {
+        if has_stars && side == Color::White && moves(a, Color::Black).is_empty() {
+            if let Some(plan) = star_plan(a, side) {
+                if let Some(&mv) = plan.first() {
+                    hints.push(Hint {
+                        side,
+                        mv,
+                        ranked: vec![mv],
+                        reply: None,
+                        score: None,
+                        plan,
+                    });
+                    continue;
+                }
+            }
+        }
         let mut ms = moves(a, side);
         if ms.is_empty() {
             continue;
@@ -546,6 +600,7 @@ pub fn suggestions(a: &Cells, boards: &[Board]) -> Vec<Hint> {
             ranked: moves,
             reply: None,
             score: None,
+            plan: Vec::new(),
         });
     }
     hints
@@ -641,6 +696,31 @@ mod tests {
             assert!(ply < 10, "star plan must terminate");
         }
         assert_eq!(ply, 2);
+    }
+
+    #[test]
+    fn star_plan_is_shortest_and_collects_every_star() {
+        let mut a = from_placement("5*2/8/8/8/3Q4/*6*/5*2/8");
+        let plans = suggestions(&a, &boards(&a));
+        assert_eq!(plans.len(), 1);
+        let plan = &plans[0].plan;
+        assert_eq!(plan.len(), 4, "four stars need four moves");
+        let mut stars = a.iter().filter(|&&c| c == b'*').count();
+        for &mv in plan {
+            let before = stars;
+            let gen = moves(&a, Color::White);
+            let found = gen.iter().find(|m| m.mv == mv).expect("legal plan move");
+            assert!(found.capture);
+            assert!(found.star, "each move in this puzzle captures a star");
+            a = found.next;
+            stars = a.iter().filter(|&&c| c == b'*').count();
+            assert_eq!(stars + 1, before);
+        }
+        assert_eq!(stars, 0);
+        // A longer forced detour must still be planned optimally.
+        let b = from_placement("7*/8/8/8/8/8/8/3Q4");
+        let plan = &suggestions(&b, &boards(&b))[0].plan;
+        assert_eq!(plan.len(), 2, "queen needs two moves to reach h8");
     }
 
     #[test]

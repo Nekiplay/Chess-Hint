@@ -3,7 +3,7 @@ use crate::{
     position::Position,
     vision::{Image, Rect},
 };
-use cozy_chess::{Board, Color, Square};
+use cozy_chess::{Board, Color, Move, Square};
 use std::{
     mem::{size_of, zeroed},
     path::PathBuf,
@@ -785,18 +785,25 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
         let limit = if p.boards.len() == 1 { 4 } else { 1 };
         let mut badges = Vec::new();
         for hint in &s.hints {
-            let moves = hint
-                .ranked
-                .iter()
-                .take(limit)
-                .enumerate()
-                .rev()
-                .map(|(i, m)| (*m, i + 1));
+            let moves: Vec<(Move, usize)> = if hint.plan.is_empty() {
+                hint.ranked
+                    .iter()
+                    .take(limit)
+                    .enumerate()
+                    .map(|(i, m)| (*m, i + 1))
+                    .collect()
+            } else {
+                hint.plan
+                    .iter()
+                    .enumerate()
+                    .map(|(i, m)| (*m, i + 1))
+                    .collect()
+            };
             let reply_move = hint
                 .reply
                 .filter(|_| p.boards.len() == 1 && !s.stale)
                 .map(|m| (m, 0));
-            for (mv, rank) in reply_move.into_iter().chain(moves) {
+            for (mv, rank) in reply_move.into_iter().chain(moves.into_iter().rev()) {
                 let reply = rank == 0;
                 let a = center(mv.from);
                 let z = center(mv.to);
@@ -982,6 +989,12 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
                         hint.mv,
                         if s.stale { "?" } else { "" }
                     ));
+                    continue;
+                }
+                if !hint.plan.is_empty() {
+                    for (i, m) in hint.plan.iter().enumerate() {
+                        label.push_str(&format!("  {}.{}", i + 1, m));
+                    }
                     continue;
                 }
                 for (i, m) in hint.ranked.iter().take(limit).enumerate() {

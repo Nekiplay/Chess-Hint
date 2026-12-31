@@ -12,6 +12,7 @@ pub struct Hint {
     pub ranked: Vec<Move>,
     pub reply: Option<Move>,
     pub score: Option<i32>,
+    pub plan: Vec<Move>,
 }
 pub struct Engine {
     child: Child,
@@ -175,6 +176,7 @@ impl Engine {
                             score: options[0].map(|p| p.0),
                             side: b.side_to_move(),
                             mv: chosen.parse::<Move>().unwrap(),
+                            plan: Vec::new(),
                         }));
                     }
                 }
