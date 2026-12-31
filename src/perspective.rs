@@ -293,12 +293,82 @@ impl Style {
                 return Some(position);
             }
         }
-        resolve(self.color_bases(im), old, seed)
+        let a = resolve(self.color_bases(im), old, seed);
+        if self == Marble && a.is_none() {
+            return resolve(self.fallback_bases(im), old, seed);
+        }
+        a
     }
 
     fn color_bases(self, im: &Image) -> [i8; 64] {
         let n = im.w;
-        // Sample below the bright highlights on the marble knights.
+        if self == Marble {
+            return std::array::from_fn(|i| {
+                let (row, col) = ((i / 8) as f32, (i % 8) as f32);
+                let (mut white, mut black) = (0, 0);
+                if i < 56 {
+                    let mut total = 0;
+                    for j in 0..9 {
+                        let v = 0.05 + 0.45 * j as f32 / 8.;
+                        for k in 0..9 {
+                            let u = 0.15 + 0.70 * k as f32 / 8.;
+                            let (x, y) = self.point(n, (col + u) / 8., (row + v) / 8.);
+                            match self.piece(im.at(x, y)) {
+                                1 => white += 1,
+                                -1 => black += 1,
+                                _ => {}
+                            }
+                            total += 1;
+                        }
+                    }
+                    if white * 10 > total * 3 && white > black {
+                        return 1;
+                    } else if black * 5 > total * 2 && black > white {
+                        return -1;
+                    }
+                    0
+                } else {
+                    for v in [0.52, 0.60, 0.67, 0.74] {
+                        for u in [0.31, 0.4, 0.5, 0.6, 0.69] {
+                            let (x, y) = self.point(n, (col + u) / 8., (row + v) / 8.);
+                            match self.piece(im.at(x, y)) {
+                                1 => white += 1,
+                                -1 => black += 1,
+                                _ => {}
+                            }
+                        }
+                    }
+                    if white >= 7 && white > black {
+                        1
+                    } else if black >= 7 && black > white {
+                        -1
+                    } else {
+                        0
+                    }
+                }
+            });
+        }
+        let rows = [0.43, 0.54, 0.65, 0.73];
+        let mut observed = [0i8; 64];
+        for (i, s) in observed.iter_mut().enumerate() {
+            let mut count = 0i32;
+            for v in rows {
+                for u in [0.31, 0.4, 0.5, 0.6, 0.69] {
+                    let (x, y) =
+                        self.point(n, ((i % 8) as f32 + u) / 8., ((i / 8) as f32 + v) / 8.);
+                    count += self.piece(im.at(x, y)) as i32;
+                }
+            }
+            if count.abs() >= 7 {
+                *s = count.signum() as i8
+            }
+        }
+        observed
+    }
+}
+impl Style {
+    fn fallback_bases(self, im: &Image) -> [i8; 64] {
+        let n = im.w;
         let rows = if self == Marble {
             [0.52, 0.60, 0.67, 0.74]
         } else {
@@ -307,8 +377,6 @@ impl Style {
         let mut observed = [0i8; 64];
         for (i, s) in observed.iter_mut().enumerate() {
             let mut count = 0i32;
-            // Heads from the next rank overlap the lower half of an
-            // empty square. Only the front rank has no such occluders.
             let samples = if self == Marble && i < 56 {
                 [0.30, 0.36, 0.41, 0.47]
             } else {
@@ -328,6 +396,7 @@ impl Style {
         observed
     }
 }
+
 fn coach_bases(im: &Image, style: Style) -> [i8; 64] {
     let n = im.w;
     let us = [
@@ -1788,6 +1857,61 @@ fn marble_pawn_sequences() {
                 assert_eq!(next.flip, flip);
             }
         }
+    }
+}
+
+#[test]
+fn marble_dense_sampling_ignores_piece_heads() {
+    let n = 438;
+    let h = Marble.height(n);
+    let tile = [0xeaf0d4, 0xa0afa7, 0xcba977, 0x493333];
+    for flip in [false, true] {
+        let mut board = Board::default();
+        board.play("d2d4".parse().unwrap());
+        let mut layout = cells(&board);
+        if flip {
+            layout.reverse();
+        }
+        let rect = Rect { x: 0, y: 0, n };
+        let mut im = Image {
+            w: n,
+            h,
+            pixels: vec![0x292a30; (n * h) as usize],
+        };
+        for y in 0..h {
+            for x in 0..n {
+                if let Some(s) = Marble.square(rect, x, y, false) {
+                    let i = s as usize ^ 56;
+                    im.pixels[(y * n + x) as usize] = tile[(i / 8 + i % 8) % 2];
+                }
+            }
+        }
+        for i in 0..64 {
+            if layout[i] == b'.' {
+                continue;
+            }
+            let (row, col) = ((i / 8) as f32, (i % 8) as f32);
+            let c = tile[if layout[i].is_ascii_uppercase() { 2 } else { 3 }];
+            let (cx, cy) = Marble.point(n, (col + 0.5) / 8., (row + 0.5) / 8.);
+            for y in cy.saturating_sub(h / 16).max(0)..(cy + h / 16).min(h) {
+                for x in cx.saturating_sub(n / 26).max(0)..(cx + n / 26).min(n) {
+                    im.pixels[(y * n + x) as usize] = c;
+                }
+            }
+            if row > 0. {
+                for v in [0.35, 0.45, 0.55, 0.65, 0.75, 0.85] {
+                    for u in [0.35, 0.5, 0.65] {
+                        let (gx, gy) = Marble.point(n, (col + u) / 8., (row - 1. + v) / 8.);
+                        for y in gy.saturating_sub(2)..(gy + 3).min(h) {
+                            for x in gx.saturating_sub(2)..(gx + 3).min(n) {
+                                im.pixels[(y * n + x) as usize] = c;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(Marble.color_bases(&im), layout.map(side), "{flip}");
     }
 }
 
