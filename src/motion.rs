@@ -1,0 +1,50 @@
+use std::hash::{BuildHasher, RandomState};
+pub type Point = (i32, i32);
+
+pub struct Glide {
+    start: Point,
+    delta: (f64, f64),
+    bend: f64,
+    pub millis: u64,
+}
+
+impl Glide {
+    pub fn new(start: Point, end: Point) -> Self {
+        Self::with_seed(start, end, RandomState::new().hash_one((start, end)))
+    }
+    fn with_seed(start: Point, end: Point, seed: u64) -> Self {
+        let delta = ((end.0 - start.0) as f64, (end.1 - start.1) as f64);
+        let distance = delta.0.hypot(delta.1);
+        let bend = ((seed & 65535) as f64 / 65535. - 0.5) * 0.16;
+        let millis = (70. + distance.sqrt() * 7.).min(340.) as u64 + (seed >> 16) % 65;
+        Self {
+            start,
+            delta,
+            bend,
+            millis,
+        }
+    }
+    pub fn at(&self, elapsed: u64) -> Point {
+        let t = elapsed.min(self.millis) as f64 / self.millis as f64;
+        // Minimum-jerk timing along a quadratic arc.
+        let u = t * t * t * (10. + t * (6. * t - 15.));
+        let offset = 4. * u * (1. - u) * self.bend;
+        let (dx, dy) = self.delta;
+        (
+            self.start.0 + (dx * u - dy * offset).round() as i32,
+            self.start.1 + (dy * u + dx * offset).round() as i32,
+        )
+    }
+}
+#[test]
+fn glides_vary_and_land_exactly() {
+    let a = Glide::with_seed((-100, 10), (300, 10), 0);
+    let b = Glide::with_seed((-100, 10), (300, 10), 131071);
+    assert_ne!(a.millis, b.millis);
+    assert_ne!(a.at(a.millis / 2), b.at(b.millis / 2));
+    for g in [a, b] {
+        assert_eq!(g.at(0), (-100, 10));
+        assert_eq!(g.at(g.millis + 10), (300, 10));
+        assert!((1..=g.millis).all(|t| g.at(t).0 >= g.at(t - 1).0));
+    }
+}

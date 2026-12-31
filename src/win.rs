@@ -104,6 +104,73 @@ fn square_center(
     (r.x + dx, r.y + dy)
 }
 
+// Low-level mouse callbacks run on the installing message-loop thread.
+thread_local! {
+    static BOARD_WINDOW: std::cell::Cell<HWND> = const {std::cell::Cell::new(null_mut())};
+    static MOUSE5_HELD: std::cell::Cell<bool> = const {std::cell::Cell::new(false)};
+}
+const PLAY_MOUSE5: u32 = WM_APP + 5;
+unsafe extern "system" fn mouse_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if code >= 0
+        && matches!(w as u32, WM_XBUTTONDOWN | WM_XBUTTONUP)
+        && (*(l as *const MSLLHOOKSTRUCT)).mouseData >> 16 == XBUTTON2 as u32
+    {
+        if w as u32 == WM_XBUTTONUP {
+            if MOUSE5_HELD.replace(false) {
+                return 1;
+            }
+        } else if MOUSE5_HELD.get() {
+            return 1;
+        } else {
+            let host = BOARD_WINDOW.get();
+            if !host.is_null()
+                && GetForegroundWindow() == host
+                && PostMessageW(null_mut(), PLAY_MOUSE5, host as usize, 0) != 0
+            {
+                MOUSE5_HELD.set(true);
+                return 1;
+            }
+        }
+    }
+    CallNextHookEx(null_mut(), code, w, l)
+}
+
+unsafe fn glide_to(
+    host: HWND,
+    target: crate::motion::Point,
+    previous: Option<crate::motion::Point>,
+) -> bool {
+    let mut pt: POINT = zeroed();
+    if GetCursorPos(&mut pt) == 0 {
+        return false;
+    }
+    let mut last = (pt.x, pt.y);
+    if previous.is_some_and(|p| p != last) {
+        return false;
+    }
+    let path = crate::motion::Glide::new(last, target);
+    let start = Instant::now();
+    loop {
+        if GetForegroundWindow() != host
+            || GetAsyncKeyState(VK_LBUTTON as i32) < 0
+            || GetAsyncKeyState(VK_ESCAPE as i32) < 0
+            || GetCursorPos(&mut pt) == 0
+            || (pt.x, pt.y) != last
+        {
+            return false;
+        }
+        let ms = start.elapsed().as_millis() as u64;
+        last = path.at(ms);
+        if SetCursorPos(last.0, last.1) == 0 {
+            return false;
+        }
+        if ms >= path.millis {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(7));
+    }
+}
+
 fn play_once(s: &Scene, req: &Play, host: HWND) -> bool {
     let Some(p) = s.pos.as_ref() else {
         return false;
@@ -145,16 +212,22 @@ fn play_once(s: &Scene, req: &Play, host: HWND) -> bool {
         if !points.iter().copied().all(focused) {
             return false;
         }
+        let mut previous = None;
         for (x, y) in points {
             if !focused((x, y))
                 || GetAsyncKeyState(VK_LBUTTON as i32) < 0
-                || SetCursorPos(x, y) == 0
+                || !glide_to(host, (x, y), previous)
             {
                 return false;
             }
             thread::sleep(Duration::from_millis(15));
             let mut cursor: POINT = zeroed();
-            if !focused((x, y)) || GetCursorPos(&mut cursor) == 0 || cursor.x != x || cursor.y != y
+            if !focused((x, y))
+                || GetAsyncKeyState(VK_LBUTTON as i32) < 0
+                || GetAsyncKeyState(VK_ESCAPE as i32) < 0
+                || GetCursorPos(&mut cursor) == 0
+                || cursor.x != x
+                || cursor.y != y
             {
                 return false;
             }
@@ -167,6 +240,7 @@ fn play_once(s: &Scene, req: &Play, host: HWND) -> bool {
             if SendInput(2, clicks.as_ptr(), size_of::<INPUT>() as i32) != 2 {
                 return false;
             }
+            previous = Some((x, y));
             thread::sleep(Duration::from_millis(35));
         }
     }
@@ -1438,7 +1512,7 @@ unsafe fn paint(dc: HDC, s: &Scene, hover: Option<Square>, w: i32, h: i32, ox: i
             ("Insert", "Открыть Studio"),
             ("Ctrl+Alt+G", "Закрыть панель"),
             ("Ctrl+Alt+Q", "Выйти из программы"),
-            ("PageUp", "Сыграть лучший ход"),
+            ("PageUp / M5", "Сыграть лучший ход"),
         ]
         .iter()
         .enumerate()
@@ -1661,6 +1735,10 @@ pub fn run() {
         let mut timer: Option<crate::engine::ThinkTimer> = None;
         let mut tooltip = None;
         let mut displayed = Scene::default();
+        let hook = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), inst, 0);
+        if hook.is_null() {
+            report("MOUSE5 unavailable");
+        }
         'main: loop {
             if let Some((new, tx)) = crate::studio::REQUEST.lock().unwrap().take() {
                 let _ = tx.send(update_keys(hwnd, &mut shortcuts, new));
@@ -1669,6 +1747,14 @@ pub fn run() {
             while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
                 if msg.message == WM_QUIT {
                     break 'main;
+                }
+                if msg.message == PLAY_MOUSE5 {
+                    if GetForegroundWindow() as usize == msg.wParam {
+                        if let Some(req) = displayed.play_request() {
+                            let _ = tx.send(Action::Play(req));
+                        }
+                    }
+                    continue;
                 }
                 if msg.message == WM_HOTKEY {
                     let action = match msg.wParam {
@@ -1772,13 +1858,13 @@ pub fn run() {
                 if d.dirty || current != hovered || tooltip != tip {
                     tooltip = tip;
                     hovered = current;
-                    d.dirty = false;
-                    Some(d.scene.clone())
+                    let changed = std::mem::take(&mut d.dirty);
+                    Some((d.scene.clone(), changed))
                 } else {
                     None
                 }
             };
-            if let Some(scene) = next {
+            if let Some((scene, changed)) = next {
                 if !verified(hwnd, private_mode()) {
                     report("Windows capture exclusion unavailable");
                     break;
@@ -1794,6 +1880,13 @@ pub fn run() {
                         18,
                     );
                 }
+                if changed {
+                    BOARD_WINDOW.set(if scene.play_request().is_some() {
+                        owner(scene.area, scene.style)
+                    } else {
+                        null_mut()
+                    });
+                }
                 displayed = scene;
 
                 if first {
@@ -1804,6 +1897,9 @@ pub fn run() {
                 UpdateWindow(hwnd);
             }
             MsgWaitForMultipleObjects(0, null(), 0, 12, QS_ALLINPUT);
+        }
+        if !hook.is_null() {
+            UnhookWindowsHookEx(hook);
         }
         ShowWindow(hwnd, SW_HIDE);
 

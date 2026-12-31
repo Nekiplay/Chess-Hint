@@ -2,6 +2,7 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 mod engine;
 mod learn;
+mod motion;
 mod occupancy;
 mod perspective;
 mod position;
