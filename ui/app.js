@@ -32,7 +32,8 @@ function labels() {
     importGame: tr("Открыть файл PGN или TSV", "Open PGN or TSV file"),
     firstMove: tr("В начало", "Start"),
     lastMove: tr("В конец", "End"),
-    archive: tr("Архив", "Archive"),
+    boardTab: tr("Доска", "Board"),
+    archive: tr("История партий", "Game history"),
     snapshot: tr("Сохранить", "Save"),
     libraryTitle: tr("Сохранённые партии", "Saved games"),
     overlayLabel: tr("Подсказки в оверлее", "Overlay hints"),
@@ -136,12 +137,13 @@ function previewBoard(position) {
   return mini;
 }
 function archiveCard(item) {
+  const card = document.createElement("article");
   const button = document.createElement("button");
   const info = document.createElement("span");
   const title = document.createElement("strong");
   title.textContent = item.source;
   if (item.position) {
-    button.append(previewBoard(item.position));
+    card.append(previewBoard(item.position));
     title.textContent += " · " + finishLabel(item.position);
   }
   const time = document.createElement("small");
@@ -152,8 +154,14 @@ function archiveCard(item) {
   const moves = document.createElement("small");
   moves.textContent = item.moves;
   info.append(title, time, length, moves);
-  button.append(info);
-  return button;
+  button.textContent = tr("Выбрать", "Select");
+  button.className = "primary";
+  button.onclick = async () => {
+    showHistory(false);
+    try { await item.open(); } catch { loadError(); }
+  };
+  card.append(info, button);
+  return card;
 }
 let gameId;
 const archiveKey = "chesshint.game.";
@@ -219,7 +227,7 @@ $("gameFile").onchange = async (e) => {
   const file = e.target.files[0];
   if (!file) return;
   e.target.value = "";
-  $("library").close();
+  showHistory(false);
   try {
     const raw = await file.text();
     if (raw.trim().startsWith("start\t")) openRecording(raw);
@@ -240,7 +248,7 @@ function loadError() {
 $("archive").onclick = async () => {
   const list = $("games");
   list.replaceChildren();
-  $("library").showModal();
+  showHistory(true);
   const items = [];
   for (const key of Object.keys(localStorage)) {
     if (!key.startsWith(archiveKey)) continue;
@@ -261,15 +269,18 @@ $("archive").onclick = async () => {
   list.replaceChildren();
   if (!items.length) list.textContent = tr("Здесь появятся сыгранные партии", "Played games will appear here");
   for (const item of items.sort((a, b) => b.time - a.time)) {
-    const button = archiveCard(item);
-    button.onclick = async () => {
-      $("library").close();
-      try { await item.open(); } catch { loadError(); }
-    };
-    list.append(button);
+    list.append(archiveCard(item));
   }
 };
-$("closeLibrary").onclick = () => $("library").close();
+function showHistory(open) {
+  $("library").hidden = !open;
+  $("analysis").hidden = open;
+  document.querySelector("header nav").hidden = open;
+  $("archive").setAttribute("aria-pressed", String(open));
+  $("boardTab").setAttribute("aria-pressed", String(!open));
+  window.scrollTo(0, 0);
+}
+$("boardTab").onclick = () => showHistory(false);
 $("snapshot").onclick = () => {
   const active = gameId;
   gameId = null;
@@ -872,7 +883,7 @@ $("load").onclick = async () => {
   try {
     const [latest] = await screenGames();
     if (latest) await latest.open();
-    else $("archiveStatus").textContent = tr("Нет записи с экрана. В архиве можно открыть PGN или last.tsv.", "No recording. Open a PGN or last.tsv in Archive.");
+    else $("archiveStatus").textContent = tr("Нет записи с экрана. В истории партий можно открыть PGN или last.tsv.", "No recording. Open a PGN or last.tsv in Game history.");
   } catch { loadError(); }
 };
 window.addEventListener("focus", () => screenGames().catch(loadError));
@@ -887,7 +898,7 @@ $("save").onclick = () => {
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 };
 document.onkeydown = (e) => {
-  if ($("prefs").open || $("library").open) return;
+  if ($("prefs").open || !$("library").hidden) return;
   const action = Object.keys(bindings).find((id) => bindings[id] === key(e));
   if (action) {
     e.preventDefault();

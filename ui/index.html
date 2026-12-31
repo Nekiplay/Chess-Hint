@@ -240,12 +240,19 @@
     padding: 6px 10px;
   }
   #recent { width: 100%; margin: 6px 0; color: #86e2bd; white-space: normal; }
-  #games { display: grid; gap: 8px; margin-top: 12px; }
-  #games button {
-    display: flex; align-items: center; gap: 14px; padding: 12px;
-    text-align: left; white-space: normal;
+  [hidden] { display: none !important; }
+  #tabs { border-bottom: 1px solid #39474d; margin-bottom: 18px; }
+  #tabs button { background: transparent; border: 0; border-radius: 0; color: #aac0c3; }
+  #tabs button[aria-pressed="true"] { color: #8ee4bf; box-shadow: inset 0 -3px #8ee4bf; }
+  #library .split { align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
+  #games { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(204px, 100%), 1fr)); gap: 14px; }
+  #games article {
+    display: flex; flex-direction: column; gap: 12px; padding: 16px;
+    background: #1b2329; border: 1px solid #303c42; border-radius: 14px;
   }
-  #games button > span:last-child { display: grid; gap: 5px; min-width: 0; overflow-wrap: anywhere; }
+  #games article > span:last-of-type { display: grid; gap: 4px; overflow-wrap: anywhere; }
+  #games button { margin-top: auto; }
+  #games .miniBoard { align-self: center; width: 144px; font-size: 16px; }
   #games strong { font-size: 15px; letter-spacing: 0; }
   .miniBoard {
     display: grid; grid-template-columns: repeat(8, 1fr);
@@ -306,7 +313,19 @@
     ><button id="gear">⚙</button><button id="flag"></button>
   </nav>
 </header>
-<main>
+<nav id="tabs">
+  <button id="boardTab" aria-controls="analysis" aria-pressed="true"></button>
+  <button id="archive" aria-controls="library" aria-pressed="false"></button>
+</nav>
+<div id="library" hidden>
+  <div class="split">
+    <h3 id="libraryTitle"></h3>
+    <button id="importGame"></button>
+    <input id="gameFile" type="file" accept=".tsv,.pgn" hidden />
+  </div>
+  <div id="games"></div>
+</div>
+<main id="analysis">
   <article>
     <div id="board"></div>
     <div class="bar"><div id="fill"></div></div>
@@ -329,17 +348,13 @@
     <section>
       <div class="split">
         <h3 id="moves"></h3>
-        <nav><button id="archive"></button><button id="snapshot"></button><button id="save">PGN ↓</button></nav>
+        <nav><button id="snapshot"></button><button id="save">PGN ↓</button></nav>
       </div>
       <button id="recent" hidden></button>
       <nav class="split"><button id="firstMove"></button><small id="progress"></small><button id="lastMove"></button></nav>
       <div id="list"></div>
       <small id="archiveStatus" role="status"></small>
-      <dialog id="library">
-        <div class="split"><h3 id="libraryTitle"></h3><button id="closeLibrary">✕</button></div>
-        <nav><button id="importGame"></button><input id="gameFile" type="file" accept=".tsv,.pgn" hidden /></nav>
-        <div id="games"></div>
-      </dialog>
+
     </section>
     <section>
       <div class="split">
