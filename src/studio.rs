@@ -326,7 +326,7 @@ pub fn start(path: PathBuf) -> std::io::Result<String> {
                             .and_then(|e| e.suggest(&b, false).ok().flatten())
                         {
                             Some(h) => format!(
-                                "{} {} {} {}",
+                                "{} {} {} {}|{}",
                                 h.score.map_or("NaN".into(), |s| s.to_string()),
                                 h.mv,
                                 h.reply.map_or("-".into(), |m| m.to_string()),
@@ -334,6 +334,11 @@ pub fn start(path: PathBuf) -> std::io::Result<String> {
                                     .iter()
                                     .skip(1)
                                     .map(ToString::to_string)
+                                    .collect::<Vec<_>>()
+                                    .join(" "),
+                                h.ranked
+                                    .iter()
+                                    .map(|m| h.evaluation(*m))
                                     .collect::<Vec<_>>()
                                     .join(" ")
                             ),

@@ -824,6 +824,7 @@ fn plan_hint(plan: Vec<Move>) -> Vec<Hint> {
     vec![Hint {
         side: Color::White,
         mv,
+        scores: [None; 4],
         ranked: vec![mv],
         reply: None,
         score: None,
@@ -847,6 +848,7 @@ fn ranked_hint(mut moves: Vec<Move>) -> Vec<Hint> {
     vec![Hint {
         side: Color::White,
         mv,
+        scores: [None; 4],
         ranked: unique,
         reply: None,
         score: None,
@@ -907,6 +909,7 @@ pub fn suggestions(a: &Cells, boards: &[Board]) -> Vec<Hint> {
                     hints.push(Hint {
                         side,
                         mv,
+                        scores: [None; 4],
                         ranked: vec![mv],
                         reply: None,
                         score: None,
@@ -951,6 +954,7 @@ pub fn suggestions(a: &Cells, boards: &[Board]) -> Vec<Hint> {
         hints.push(Hint {
             side,
             mv,
+            scores: [None; 4],
             ranked: moves,
             reply: None,
             score: None,

@@ -174,33 +174,3 @@ fn all_moves() {
         }
     }
 }
-
-pub fn compact_moves(ranked: &[Move], grades: &[Grade]) -> Vec<Move> {
-    ranked
-        .iter()
-        .enumerate()
-        .filter(|(i, m)| *i == 0 || grades.iter().any(|g| g.mv == **m && g.loss <= 40))
-        .take(3)
-        .map(|(_, m)| *m)
-        .collect()
-}
-
-#[test]
-fn compact_keeps_best_and_only_two_close_moves() {
-    let moves = ["e2e4", "d2d4", "g1f3", "c2c4", "b1c3"].map(|s| s.parse::<Move>().unwrap());
-    assert_eq!(compact_moves(&moves, &[]), moves[..1]);
-    let scores = moves
-        .into_iter()
-        .zip([51, 41, 40, 25, 30])
-        .map(|(mv, loss)| Grade {
-            mv,
-            level: level(loss),
-            loss,
-            marker: false,
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        compact_moves(&moves, &scores),
-        [moves[0], moves[2], moves[3]]
-    );
-}

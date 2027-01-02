@@ -1197,13 +1197,6 @@ unsafe fn paint(
         let compact = s.mode == crate::learn::Mode::Off
             && !p.is_learn()
             && matches!(s.style, None | Some(crate::perspective::Style::Lichess));
-        let ranked = |hint: &Hint| {
-            if compact {
-                crate::grades::compact_moves(&hint.ranked, grades)
-            } else {
-                hint.ranked.clone()
-            }
-        };
         if !compact {
             for i in 0..8 {
                 if let Some(t) = s.style {
@@ -1279,7 +1272,9 @@ unsafe fn paint(
             }
             SelectObject(dc, old_brush);
         }
-        let limit = if p.boards.len() == 1 || p.is_learn() {
+        let limit = if compact && p.boards.len() == 1 {
+            3
+        } else if p.boards.len() == 1 || p.is_learn() {
             4
         } else {
             1
@@ -1289,7 +1284,7 @@ unsafe fn paint(
         let mut badges = Vec::new();
         for hint in &s.hints {
             let moves: Vec<(Move, usize)> = if hint.plan.is_empty() {
-                ranked(hint)
+                hint.ranked
                     .iter()
                     .take(limit)
                     .enumerate()
@@ -1309,7 +1304,7 @@ unsafe fn paint(
             let normal = reply_move
                 .into_iter()
                 .chain(moves.into_iter().rev())
-                .filter(|(_, rank)| !preview || *rank == 1)
+                .filter(|(_, rank)| compact || !preview || *rank == 1)
                 .map(|(mv, rank)| (mv, rank, None));
             let highlighted = warnings
                 .iter()
@@ -1389,7 +1384,7 @@ unsafe fn paint(
                     let along = distance * 0.38;
                     let x = z.0 - (unit.0 * along + unit.1 * offset) as i32;
                     let y = z.1 - (unit.1 * along - unit.0 * offset) as i32;
-                    badges.push((x, y, rank, color));
+                    badges.push((x, y, rank, color, compact.then(|| hint.evaluation(mv))));
                 }
                 let scale = (r.n as f32 * 0.023).min(len * 0.16) / len;
                 for (c, t) in [(0x202020, thickness + 3), (color, thickness)] {
@@ -1426,7 +1421,18 @@ unsafe fn paint(
                 }
             }
         }
-        for (x, y, rank, color) in badges {
+        for (x, y, rank, color, score) in badges {
+            if let Some(value) = score {
+                let font = (size * 2 / 3).max(10);
+                text(
+                    dc,
+                    x - font * value.chars().count() as i32 / 4,
+                    y + size / 2,
+                    &value,
+                    color,
+                    font,
+                );
+            }
             text(
                 dc,
                 x - size / 4,
@@ -1606,6 +1612,9 @@ unsafe fn paint(
                 if !hint.plan.is_empty() {
                     for (i, m) in hint.plan.iter().enumerate() {
                         label.push_str(&format!("  {}.{}", i + 1, m));
+                        if compact {
+                            label.push_str(&format!(" {}", hint.evaluation(*m)));
+                        }
                     }
                     continue;
                 }
@@ -1622,8 +1631,11 @@ unsafe fn paint(
                     ));
                     continue;
                 }
-                for (i, m) in ranked(hint).iter().take(limit).enumerate() {
+                for (i, m) in hint.ranked.iter().take(limit).enumerate() {
                     label.push_str(&format!("  {}.{}", i + 1, m));
+                    if compact {
+                        label.push_str(&format!(" {}", hint.evaluation(*m)));
+                    }
                     if s.stale {
                         label.push('?')
                     } else if !compact && *m == hint.mv && p.boards.len() == 1 {
@@ -2245,6 +2257,7 @@ mod tests {
             hints: vec![Hint {
                 side: Color::White,
                 mv,
+                scores: [None; 4],
                 ranked: vec![mv],
                 reply: None,
                 score: None,

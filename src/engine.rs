@@ -14,12 +14,26 @@ const TOTAL_MS: u32 = 300_000;
 pub struct Hint {
     pub side: Color,
     pub mv: Move,
+    pub scores: [Option<(i32, Move)>; 4],
     pub ranked: Vec<Move>,
     pub reply: Option<Move>,
     pub score: Option<i32>,
     pub gap_cp: Option<i32>,
     pub depth: Option<u32>,
     pub plan: Vec<Move>,
+}
+impl Hint {
+    pub fn evaluation(&self, mv: Move) -> String {
+        let Some(&(raw, _)) = self.scores.iter().flatten().find(|(_, m)| *m == mv) else {
+            return "—".into();
+        };
+        let cp = if self.side == Color::White { raw } else { -raw };
+        match cp {
+            10000 => "+M".into(),
+            -10000 => "-M".into(),
+            _ => format!("{:+.2}", cp as f64 / 100.0),
+        }
+    }
 }
 pub struct Engine {
     child: Child,
@@ -152,6 +166,7 @@ impl Engine {
         let mut stopped = false;
         let mut depths = [None; 4];
         let mut published = 0;
+        let mut complete = None;
         let mut count = 0;
         b.generate_moves(|moves| {
             count += moves.len();
@@ -186,6 +201,22 @@ impl Engine {
                     .and_then(|i| a.get(i + 1).copied())
             };
             if let Some(main) = get("bestmove") {
+                // A stopped iteration can repeat a move in two MultiPV slots.
+                if let Some((previous, replies, levels)) = complete {
+                    for i in 0..lines {
+                        if options[i].is_none()
+                            || options[..i]
+                                .iter()
+                                .flatten()
+                                .any(|(_, m)| Some(*m) == options[i].map(|p| p.1))
+                        {
+                            options = previous;
+                            answers = replies;
+                            depths = levels;
+                            break;
+                        }
+                    }
+                }
                 // Keep engine order independent of the training highlight.
                 let mut ranked = Vec::with_capacity(n);
                 for name in std::iter::once(main.to_string())
@@ -238,6 +269,7 @@ impl Engine {
                             .iter()
                             .position(|v| v.is_some_and(|(_, m)| m.to_string() == chosen));
                         return Ok(Some(Hint {
+                            scores: options,
                             ranked,
                             reply: idx.and_then(|i| answers[i]),
                             gap_cp: if options[0].is_some_and(|(_, m)| m.to_string() == main)
@@ -278,7 +310,7 @@ impl Engine {
                     .zip(get("pv").and_then(|v| v.parse::<Move>().ok()));
                 // MultiPV may mix depths while an iteration is in flight.
                 // Publish only a complete, legal ranking at a new depth.
-                if idx != lines || millis <= QUICK_MS {
+                if idx != lines {
                     continue;
                 }
                 let Some(depth) = depths[0] else {
@@ -297,9 +329,14 @@ impl Engine {
                 }
                 if ranked.len() == lines && !ranked.is_empty() {
                     published = depth;
+                    complete = Some((options, answers, depths));
+                    if millis <= QUICK_MS {
+                        continue;
+                    }
                     progress(Hint {
                         side: b.side_to_move(),
                         mv: ranked[0],
+                        scores: options,
                         ranked,
                         reply: answers[0],
                         score: options[0].map(|p| p.0),
@@ -321,6 +358,7 @@ fn uci() {
         let hint = e.suggest(&b, training).unwrap().unwrap();
         assert_eq!(hint.ranked.len(), 4);
         for (i, m) in hint.ranked.iter().enumerate() {
+            assert_ne!(hint.evaluation(*m), "—");
             assert!(b.is_legal(*m) && !hint.ranked[..i].contains(m));
         }
         if !training {
@@ -465,6 +503,7 @@ fn countdown_tracks_position() {
     let hint = Hint {
         side: Color::White,
         mv,
+        scores: [None; 4],
         ranked: vec![mv],
         reply: None,
         score: None,

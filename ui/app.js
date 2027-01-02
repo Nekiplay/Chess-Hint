@@ -82,8 +82,8 @@ function labels() {
     ),
     tactics: tr("Тактика и продолжение", "Tactics and continuation"),
     legend: tr(
-      "1 — лучший ход. 2 и 3 — варианты с потерей до 0,4 пешки. Наведите на поле для оценки.",
-      "1 best move · 2–3 alternatives within 0.4 pawns · Hover a square for details.",
+      "Три лучших хода с оценкой за белых. Наведите на поле для подробностей.",
+      "Top three moves with scores from White’s perspective · Hover a square for details.",
     ),
     flag: en ? "🇷🇺 RU" : "🇬🇧 EN",
   };
@@ -358,7 +358,6 @@ function warningArrows(matches) {
   const key = JSON.stringify([...paths]);
   if (layer.dataset.paths === key) return;
   layer.dataset.paths = key;
-  $("normalArrows").style.display = paths.size ? "none" : "";
   const squares = flip ? [...SQUARES].reverse() : SQUARES;
   let html = "";
   for (const [from, { to, level }] of paths) {
@@ -489,7 +488,8 @@ function board() {
       const offset = shift || (l < .85 ? .26 : 0);
       const bx = x + (dx * along - dy * offset) / length;
       const by = y + (dy * along + dx * offset) / length;
-      const badge = `<g transform="translate(${bx} ${by})"><circle r=".155" fill="${c}" stroke="white" stroke-width=".02"/><text text-anchor="middle" y=".075" style="font: bold .215px sans-serif;fill:white">${rank}</text></g>`;
+      const score = result.scores[rank - 1];
+      const badge = `<g transform="translate(${bx} ${by})"><circle r=".155" fill="${c}" stroke="white" stroke-width=".02"/><text text-anchor="middle" y=".075" style="font: bold .215px sans-serif;fill:white">${rank}</text><text text-anchor="middle" y="${by > 7.6 ? -.21 : .33}" style="font:bold .18px sans-serif;fill:${c};stroke:white;stroke-width:.05;paint-order:stroke">${score}</text></g>`;
       if (rank === 1) bestBadge = badge;
       else badges += badge;
     }
@@ -535,7 +535,6 @@ function board() {
     const g = new Chess(game.fen()),
       m = g.move(apply(result.move));
     const variants = (result.alternatives || [])
-      .filter(uci => result.grades?.some(g => g.move === uci && g.loss <= 40))
       .slice(0, 2).map((uci) =>
       new Chess(game.fen()).move(apply(uci)),
     );
@@ -544,7 +543,7 @@ function board() {
       arrow(v.from, v.to, "#38606b", i + 2, m);
     }
     arrow(m.from, m.to, "#078448", 1);
-    line = "1. " + m.san;
+    line = `1. ${m.san} ${result.scores[0]}`;
     const targets = attacks(g, m.to);
     if (targets.length) {
       text.push(
@@ -561,7 +560,7 @@ function board() {
       const r = g.move(apply(result.reply));
       line += " → " + r.san;
     }
-    variants.forEach((v, i) => { line += ` · ${i + 2}. ${v.san}`; });
+    variants.forEach((v, i) => { line += ` · ${i + 2}. ${v.san} ${result.scores[i + 1]}`; });
   }
   $("board").innerHTML =
     html +
@@ -638,10 +637,12 @@ function stats() {
 async function evaluate(r) {
   if (r.eval) return r.eval;
   const raw = await (await fetch("eval?" + r.fen.replaceAll(" ", "_"))).text();
-  const [cp, move, reply, ...alternatives] = raw.trim().split(/\s+/);
+  const [moves, values = ""] = raw.trim().split("|");
+  const scores = values.split(" ");
+  const [cp, move, reply, ...alternatives] = moves.trim().split(/\s+/);
   if (!move) throw Error(raw);
   r.cp = Number(cp);
-  return (r.eval = { cp: r.cp, move, reply, alternatives });
+  return (r.eval = { cp: r.cp, move, reply, alternatives, scores });
 }
 function movePrefix(fen, i) {
   const [, turn, , , , number] = fen.split(" ");
