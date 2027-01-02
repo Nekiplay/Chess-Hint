@@ -55,19 +55,35 @@
   .grade2 { color: #ff7a49; left: 35%; }
   .grade3 { color: #ff48ab; left: 67%; }
   #numbers .split:is(.grade1, .grade2, .grade3) b { color: inherit; }
-  .gradeMark {
+  .gradeGroup {
     position: absolute;
     z-index: 1;
-    top: 3%;
+    display: flex;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
     background: #142126;
     border-radius: 30%;
-    width: 30%;
+    padding: 0 .4cqw;
+    gap: .3cqw;
     text-align: center;
     font: 800 2cqw/1.5 system-ui;
     -webkit-text-stroke: 0;
     text-shadow: none;
     pointer-events: none;
   }
+  .gradeGroup.occupied { top: 15%; }
+  .gradeMark { position: relative; }
+  .gradeLoss {
+    display: block; position: absolute; top: 100%; left: 50%;
+    transform: translateX(-50%); background: #142126;
+    padding: 0 .2cqw; border-radius: .4cqw; font-size: 1.65cqw;
+  }
+  .gradeGroup.occupied .gradeLoss { top: 8.5cqw; }
+  .gradeGroup:has(:nth-child(2)) .gradeMark { width: 5.2cqw; }
+  .gradeGroup:has(:nth-child(3)) .gradeMark { width: 3.45cqw; }
+  .gradeGroup:has(:nth-child(3)) .gradeLoss { font-size: 1.1cqw; }
+  #board div.dot:has(.gradeGroup):after { width: 40%; }
   #board {
     position: relative;
     display: grid;

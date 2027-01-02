@@ -1248,7 +1248,13 @@ unsafe fn paint(
             for to in moves {
                 let (cx, cy) = center(to);
                 let capture = captures.has(to);
-                let rad = if capture { r.n / 20 } else { (r.n / 65).max(3) };
+                let rad = if capture {
+                    r.n / 20
+                } else if grades.iter().any(|g| g.marker && g.mv.to == to) {
+                    (r.n / 33).max(9)
+                } else {
+                    (r.n / 65).max(3)
+                };
                 let color = if capture { 0x36baff } else { 0xe8ec42 };
                 let stroke = (r.n / 220).max(1);
                 for (width, ink) in [(stroke + 2, 0x29221e), (stroke, color)] {
@@ -1291,12 +1297,12 @@ unsafe fn paint(
             let normal = reply_move
                 .into_iter()
                 .chain(moves.into_iter().rev())
-                .filter(|_| !preview)
+                .filter(|(_, rank)| !preview || *rank == 1)
                 .map(|(mv, rank)| (mv, rank, None));
             let highlighted = warnings
                 .iter()
                 .map(|g| (g.mv, 0, Some(GRADE_COLORS[g.level])));
-            for (mv, rank, warning) in normal.chain(highlighted) {
+            for (mv, rank, warning) in highlighted.chain(normal) {
                 let reply = rank == 0 && !preview;
                 let a = center(mv.from);
                 let z = center(mv.to);
@@ -1313,7 +1319,7 @@ unsafe fn paint(
                 } else {
                     0xffb042
                 };
-                let thickness = if preview {
+                let thickness = if warning.is_some() {
                     (r.n / 85).clamp(4, 14)
                 } else if rank == 1 {
                     (r.n / 60).clamp(5, 18)
@@ -1327,7 +1333,7 @@ unsafe fn paint(
                 let len = dx.hypot(dy);
                 let unit = (dx / len, dy / len);
                 // Keep the shorter arrowhead visible when two moves share a ray.
-                let parallel = rank > 1
+                let parallel = (rank > 1 || warning.is_some())
                     && hint.plan.is_empty()
                     && hint.ranked.first().is_some_and(|best| {
                         if best.from != mv.from {
@@ -1354,7 +1360,7 @@ unsafe fn paint(
                 let pad = (r.n as f32 * 0.047).min(len * 0.36);
                 let trim = if p.occupied().has(mv.to) || reply {
                     pad
-                } else if preview {
+                } else if warning.is_some() {
                     pad * 0.48
                 } else {
                     0.
@@ -1418,18 +1424,6 @@ unsafe fn paint(
                 size,
             );
         }
-        for g in grades.iter().filter(|g| g.example) {
-            let (cx, cy) = center(g.mv.to);
-            let x = cx - r.n / 19 + (g.level as i32 - 1) * size;
-            text(
-                dc,
-                x,
-                cy - r.n / 19,
-                ["", "?!", "?", "??"][g.level],
-                GRADE_COLORS[g.level],
-                size - 2,
-            );
-        }
         // Mark forks and pins at the edge, leaving piece centres readable.
         let brush = SelectObject(dc, GetStockObject(HOLLOW_BRUSH));
         let ring = |sq: Square, color: u32| {
@@ -1472,7 +1466,8 @@ unsafe fn paint(
             }
         }
         SelectObject(dc, brush);
-        for sq in p.threats() {
+        let threats = p.threats();
+        for sq in threats {
             let (cx, cy) = center(sq);
             let d = (r.n / 75).max(4);
             for sign in [-1, 1] {
@@ -1485,6 +1480,50 @@ unsafe fn paint(
                 );
             }
         }
+        // Centre each group on its destination, leaving the red cross visible.
+        let align = SetTextAlign(dc, TA_CENTER | TA_TOP);
+        let mut marks = [[0; 4]; 64];
+        for g in grades.iter().filter(|g| g.marker) {
+            marks[g.mv.to as usize][g.level] = g.loss;
+        }
+        for (i, losses) in marks.into_iter().enumerate().filter(|(_, m)| *m != [0; 4]) {
+            let sq = Square::index(i);
+            let (cx, cy) = center(sq);
+            let count = losses.iter().filter(|&&v| v > 0).count() as i32;
+            let font = (size - 2).min(r.n / 9 / count).max(9);
+            let y = if threats.has(sq) {
+                cy - (r.n / 75).max(4) - font * 5 / 4 - 3
+            } else if p.occupied().has(sq) {
+                cy - r.n / 20
+            } else {
+                cy - font * 3 / 5
+            };
+            let spacing = (r.n / 9 / count).min(font * 3);
+            let mut x = cx - (count - 1) * spacing / 2;
+            let number_y = if threats.has(sq) {
+                cy + (r.n / 75).max(4) + 3
+            } else {
+                y + font * 5 / 4
+            };
+            for level in 1..=3 {
+                if losses[level] > 0 {
+                    text(
+                        dc,
+                        x,
+                        y,
+                        ["", "?!", "?", "??"][level],
+                        GRADE_COLORS[level],
+                        font,
+                    );
+                    let value = format!("−{}", losses[level]);
+                    let digits = value.chars().count() as i32;
+                    let small = (font - 2).min(spacing * 3 / 2 / digits).max(7);
+                    text(dc, x, number_y, &value, GRADE_COLORS[level], small);
+                    x += spacing;
+                }
+            }
+        }
+        SetTextAlign(dc, align);
         let status = if s.stale {
             "Последний ход?"
         } else if let Some(label) = s.mode.exercise() {
@@ -2067,7 +2106,12 @@ pub fn run() {
                     let mut lines = Vec::new();
                     for g in grades.iter().filter(|g| g.mv.to == sq) {
                         let label = ["Хороший ход", "Неточность", "Ошибка", "Зевок"][g.level];
-                        lines.push((format!(" {} · {label} ", g.mv), GRADE_COLORS[g.level]));
+                        let loss = if g.level > 0 {
+                            format!(" −{} сп", g.loss)
+                        } else {
+                            String::new()
+                        };
+                        lines.push((format!(" {} · {label}{loss} ", g.mv), GRADE_COLORS[g.level]));
                     }
                     if lines.is_empty() {
                         return None;
@@ -2077,7 +2121,7 @@ pub fn run() {
                     GetMonitorInfoW(MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST), &mut mon);
                     let bounds = mon.rcMonitor;
                     let x =
-                        (cursor.x - 94).clamp(bounds.left, (bounds.right - 200).max(bounds.left));
+                        (cursor.x - 132).clamp(bounds.left, (bounds.right - 274).max(bounds.left));
                     let y = (cursor.y - 12 - 24 * lines.len() as i32).max(bounds.top);
                     Some((x - ox, y - oy, lines))
                 });

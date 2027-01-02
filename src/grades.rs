@@ -6,7 +6,8 @@ use std::io;
 pub struct Grade {
     pub mv: Move,
     pub level: usize,
-    pub example: bool,
+    pub marker: bool,
+    pub loss: i32,
 }
 
 // Promotions can share a path. Draw it once, using the queen promotion
@@ -33,7 +34,8 @@ fn hover_only_shows_bad_moves_to_the_target() {
     let grade = |s: &str, level| Grade {
         mv: s.parse().unwrap(),
         level,
-        example: false,
+        marker: false,
+        loss: 0,
     };
     let grades = [
         grade("b1c3", 2),
@@ -124,14 +126,20 @@ pub fn analyse(engine: &mut Engine, board: &Board) -> io::Result<Vec<Grade>> {
     let Some(best) = complete.iter().map(|&(_, cp)| cp).max() else {
         return Err(io::Error::other("Incomplete move analysis"));
     };
-    let mut seen = [true, false, false, false];
+    complete.sort_by_key(|&(_, cp)| std::cmp::Reverse(cp));
+    let mut seen = [[false; 4]; 64];
     Ok(complete
         .into_iter()
         .map(|(mv, cp)| {
             let level = level(best - cp);
-            let example = !seen[level] && mv.promotion.is_none_or(|p| p == Piece::Queen);
-            seen[level] |= example;
-            Grade { mv, level, example }
+            let marker = level > 0 && !seen[mv.to as usize][level];
+            seen[mv.to as usize][level] = true;
+            Grade {
+                mv,
+                level,
+                marker,
+                loss: (best - cp).min(1000),
+            }
         })
         .collect())
 }
@@ -153,11 +161,13 @@ fn all_moves() {
     for turn in 0..2 {
         let grades = analyse(&mut engine, &board).unwrap();
         assert_eq!(grades.len(), 20);
-        for n in 1..=3 {
-            assert_eq!(
-                grades.iter().filter(|g| g.level == n && g.example).count(),
-                usize::from(grades.iter().any(|g| g.level == n))
-            );
+        for g in &grades {
+            assert_eq!(g.level, level(g.loss));
+            let count = grades
+                .iter()
+                .filter(|x| x.mv.to == g.mv.to && x.level == g.level && x.marker)
+                .count();
+            assert_eq!(count, usize::from(g.level > 0));
         }
         if turn == 0 {
             board.play("e2e4".parse().unwrap());

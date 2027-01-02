@@ -365,9 +365,13 @@ function warningArrows(matches) {
     const i = squares.indexOf(from), j = squares.indexOf(to);
     const dx = (j % 8) - (i % 8), dy = (j >> 3) - (i >> 3);
     const angle = Math.atan2(dy, dx) * 180 / Math.PI;
+    const best = result.move;
+    const k = squares.indexOf(best.slice(2, 4));
+    const bx = (k % 8) - (i % 8), by = (k >> 3) - (i >> 3);
+    const shift = best.startsWith(from) && dx * by === dy * bx && dx * bx + dy * by > 0 ? .2 : 0;
     const end = Math.hypot(dx, dy) - (game.get(to) ? .37 : .18);
     const path = `M.36 0 H${end} m-.15 -.11 L${end} 0 l-.15 .11`;
-    html += `<g class="grade${level}" transform="translate(${i % 8 + .5} ${(i >> 3) + .5}) rotate(${angle})">
+    html += `<g class="grade${level}" transform="translate(${i % 8 + .5} ${(i >> 3) + .5}) rotate(${angle}) translate(0 ${shift})">
       <path d="${path}" stroke="#241d19" stroke-width=".15"/>
       <path d="${path}" stroke="currentColor" stroke-width=".10"/></g>`;
   }
@@ -388,10 +392,10 @@ function showGrades() {
   warningArrows(matches);
   if (!matches.length) return;
   gradeTip.replaceChildren();
-  for (const { move, level } of matches) {
+  for (const { move, level, loss } of matches) {
     const row = document.createElement("div");
     row.className = "grade" + level;
-    row.textContent = move + " · " + labels[level];
+    row.textContent = move + " · " + labels[level] + (level ? " −" + loss + tr(" сп", " cp") : "");
     gradeTip.append(row);
   }
   gradeTip.hidden = false;
@@ -409,17 +413,27 @@ function hideGrades() {
   gradeTip.hidden = true;
 }
 $("board").addEventListener("pointerleave", hideGrades);
-window.addEventListener("scroll", hideGrades);
+window.addEventListener("scroll", showGrades);
 window.addEventListener("blur", hideGrades);
 function markGrades() {
   if ($("guides").checked && result?.grades) {
-    for (const { move, level, example } of result.grades) {
-      if (!example || (selected && !move.startsWith(selected))) continue;
+    for (const { move, level, marker, loss } of result.grades) {
+      if (!marker) continue;
       const cell = $("board").querySelector('[data-square="' + move.slice(2, 4) + '"]');
+      let group = cell.querySelector(".gradeGroup");
+      if (!group) {
+        group = document.createElement("span");
+        group.className = "gradeGroup" + (game.get(move.slice(2, 4)) ? " occupied" : "");
+        cell.append(group);
+      }
       const badge = document.createElement("span");
       badge.className = "gradeMark grade" + level;
       badge.textContent = ["", "?!", "?", "??"][level];
-      cell.append(badge);
+      const value = document.createElement("span");
+      value.className = "gradeLoss";
+      value.textContent = "−" + loss;
+      badge.append(value);
+      group.append(badge);
     }
   }
   showGrades();
@@ -428,8 +442,8 @@ async function loadGrades(id, fen) {
   const data = await (await fetch("grades?" + fen.replaceAll(" ", "_"))).text();
   if (id !== generation || !data || data === "error") return;
   result.grades = data.split("\n").map((line) => {
-    const [move, level, example] = line.split(" ");
-    return { move, level: Number(level), example: example === "1" };
+    const [move, level, marker, loss] = line.split(" ");
+    return { move, level: Number(level), marker: marker === "1", loss: Number(loss) };
   });
   markGrades();
 }
@@ -465,6 +479,7 @@ function board() {
   const options = selected
     ? game.moves({ square: selected, verbose: true })
     : [];
+  let bestArrow = "", bestBadge = "";
   let arrows = "",
     badges = "",
     text = [],
@@ -499,15 +514,18 @@ function board() {
       const offset = shift || (l < .85 ? .26 : 0);
       const bx = x + (dx * along - dy * offset) / length;
       const by = y + (dy * along + dx * offset) / length;
-      badges += `<g transform="translate(${bx} ${by})"><circle r=".155" fill="${c}" stroke="white" stroke-width=".02"/><text text-anchor="middle" y=".075" style="font: bold .215px sans-serif;fill:white">${rank}</text></g>`;
+      const badge = `<g transform="translate(${bx} ${by})"><circle r=".155" fill="${c}" stroke="white" stroke-width=".02"/><text text-anchor="middle" y=".075" style="font: bold .215px sans-serif;fill:white">${rank}</text></g>`;
+      if (rank === 1) bestBadge = badge;
+      else badges += badge;
     }
     const main = rank === 1;
     const head = main ? " 0 l-.22 -.17 v.34Z" : " 0 l-.17 -.11 v.22Z";
     const angle = (Math.atan2(dy, dx) * 180) / Math.PI;
-    arrows += `<g transform="translate(${x} ${y}) rotate(${angle}) translate(0 ${shift})">
+    const path = `<g transform="translate(${x} ${y}) rotate(${angle}) translate(0 ${shift})">
       <path d="M.36 0 H${l - .1}" stroke="${c}" stroke-width="${main ? ".16" : ".08"}"/>
       <path d="M${l}${head}" fill="${c}"/></g>`;
-
+    if (main) bestArrow = path;
+    else arrows += path;
   }
   for (const [i, s] of squares.entries()) {
     const p = game.get(s),
@@ -581,7 +599,9 @@ function board() {
     '</mask></defs><g id="normalArrows"><g mask="url(#cut)">' +
     ($("guides").checked ? arrows : "") +
     "</g>" + ($("guides").checked ? badges : "") +
-    '</g><g id="warningArrows" mask="url(#cut)" fill="none" stroke-linecap="round" stroke-linejoin="round"></g></svg>';
+    '</g><g id="warningArrows" mask="url(#cut)" fill="none" stroke-linecap="round" stroke-linejoin="round"></g>' +
+    ($("guides").checked ? `<g id="bestArrow"><g mask="url(#cut)">${bestArrow}</g>${bestBadge}</g>` : "") +
+    "</svg>";
   markGrades();
   $("pv").textContent = line;
   $("patterns").textContent = text.join(" · ") || "—";

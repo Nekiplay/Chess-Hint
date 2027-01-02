@@ -296,7 +296,9 @@ pub fn start(path: PathBuf) -> std::io::Result<String> {
                     {
                         Some(grades) => grades
                             .iter()
-                            .map(|g| format!("{} {} {}", g.mv, g.level, u8::from(g.example)))
+                            .map(|g| {
+                                format!("{} {} {} {}", g.mv, g.level, u8::from(g.marker), g.loss)
+                            })
                             .collect::<Vec<_>>()
                             .join("\n"),
                         None => {
