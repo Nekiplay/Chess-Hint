@@ -1194,55 +1194,67 @@ unsafe fn paint(
             (cx - ox, cy - oy)
         };
         let b = &p.boards[0];
-        for i in 0..8 {
-            if let Some(t) = s.style {
-                let u = (i as f32 + 0.5) / 8.;
+        let compact = s.mode == crate::learn::Mode::Off
+            && !p.is_learn()
+            && matches!(s.style, None | Some(crate::perspective::Style::Lichess));
+        let ranked = |hint: &Hint| {
+            if compact {
+                crate::grades::compact_moves(&hint.ranked, grades)
+            } else {
+                hint.ranked.clone()
+            }
+        };
+        if !compact {
+            for i in 0..8 {
+                if let Some(t) = s.style {
+                    let u = (i as f32 + 0.5) / 8.;
+                    let f = if p.flip { 7 - i } else { i };
+                    for v in [0.0, 1.0] {
+                        let (dx, dy) = t.point(r.n, u, v);
+                        text(
+                            dc,
+                            x + dx - size / 4,
+                            y + dy - size / 2,
+                            &((b'a' + f as u8) as char).to_string(),
+                            0xffffff,
+                            size,
+                        );
+                        let (dx, dy) = t.point(r.n, v, u);
+                        text(
+                            dc,
+                            x + dx - size / 4,
+                            y + dy - size / 2,
+                            &(8 - f).to_string(),
+                            0xffffff,
+                            size,
+                        );
+                    }
+                    continue;
+                }
                 let f = if p.flip { 7 - i } else { i };
-                for v in [0.0, 1.0] {
-                    let (dx, dy) = t.point(r.n, u, v);
+                let u = (i * 2 + 1) * r.n / 16;
+                for edge in [0, r.n - size - 3] {
                     text(
                         dc,
-                        x + dx - size / 4,
-                        y + dy - size / 2,
+                        x + u - size / 4,
+                        y + edge,
                         &((b'a' + f as u8) as char).to_string(),
                         0xffffff,
                         size,
                     );
-                    let (dx, dy) = t.point(r.n, v, u);
                     text(
                         dc,
-                        x + dx - size / 4,
-                        y + dy - size / 2,
+                        x + edge,
+                        y + u - size / 2,
                         &(8 - f).to_string(),
                         0xffffff,
                         size,
                     );
                 }
-                continue;
-            }
-            let f = if p.flip { 7 - i } else { i };
-            let u = (i * 2 + 1) * r.n / 16;
-            for edge in [0, r.n - size - 3] {
-                text(
-                    dc,
-                    x + u - size / 4,
-                    y + edge,
-                    &((b'a' + f as u8) as char).to_string(),
-                    0xffffff,
-                    size,
-                );
-                text(
-                    dc,
-                    x + edge,
-                    y + u - size / 2,
-                    &(8 - f).to_string(),
-                    0xffffff,
-                    size,
-                );
             }
         }
         let hover = cursor_square.filter(|&sq| b.occupied().has(sq));
-        if let Some(from) = hover {
+        if let Some(from) = hover.filter(|_| !compact) {
             let (moves, captures) = p.targets(from);
             let old_brush = SelectObject(dc, GetStockObject(HOLLOW_BRUSH));
             for to in moves {
@@ -1277,7 +1289,7 @@ unsafe fn paint(
         let mut badges = Vec::new();
         for hint in &s.hints {
             let moves: Vec<(Move, usize)> = if hint.plan.is_empty() {
-                hint.ranked
+                ranked(hint)
                     .iter()
                     .take(limit)
                     .enumerate()
@@ -1292,7 +1304,7 @@ unsafe fn paint(
             };
             let reply_move = hint
                 .reply
-                .filter(|_| p.boards.len() == 1 && !s.stale)
+                .filter(|_| !compact && p.boards.len() == 1 && !s.stale)
                 .map(|m| (m, 0));
             let normal = reply_move
                 .into_iter()
@@ -1436,7 +1448,7 @@ unsafe fn paint(
             DeleteObject(pen);
         };
         let mut notes = Vec::new();
-        if !s.stale && !p.is_learn() && s.mode.exercise().is_none() {
+        if !compact && !s.stale && !p.is_learn() && s.mode.exercise().is_none() {
             for sq in b.pinned() {
                 ring(sq, 0xef79c9);
                 notes.push(format!("Связка {sq}"))
@@ -1466,64 +1478,66 @@ unsafe fn paint(
             }
         }
         SelectObject(dc, brush);
-        let threats = p.threats();
-        for sq in threats {
-            let (cx, cy) = center(sq);
-            let d = (r.n / 75).max(4);
-            for sign in [-1, 1] {
-                line(
-                    dc,
-                    (cx - d, cy + sign * d),
-                    (cx + d, cy - sign * d),
-                    0x2121ff,
-                    (d / 2).max(2),
-                );
-            }
-        }
-        // Centre each group on its destination, leaving the red cross visible.
-        let align = SetTextAlign(dc, TA_CENTER | TA_TOP);
-        let mut marks = [[0; 4]; 64];
-        for g in grades.iter().filter(|g| g.marker) {
-            marks[g.mv.to as usize][g.level] = g.loss;
-        }
-        for (i, losses) in marks.into_iter().enumerate().filter(|(_, m)| *m != [0; 4]) {
-            let sq = Square::index(i);
-            let (cx, cy) = center(sq);
-            let count = losses.iter().filter(|&&v| v > 0).count() as i32;
-            let font = (size - 2).min(r.n / 9 / count).max(9);
-            let y = if threats.has(sq) {
-                cy - (r.n / 75).max(4) - font * 5 / 4 - 3
-            } else if p.occupied().has(sq) {
-                cy - r.n / 20
-            } else {
-                cy - font * 3 / 5
-            };
-            let spacing = (r.n / 9 / count).min(font * 3);
-            let mut x = cx - (count - 1) * spacing / 2;
-            let number_y = if threats.has(sq) {
-                cy + (r.n / 75).max(4) + 3
-            } else {
-                y + font * 5 / 4
-            };
-            for level in 1..=3 {
-                if losses[level] > 0 {
-                    text(
+        if !compact {
+            let threats = p.threats();
+            for sq in threats {
+                let (cx, cy) = center(sq);
+                let d = (r.n / 75).max(4);
+                for sign in [-1, 1] {
+                    line(
                         dc,
-                        x,
-                        y,
-                        ["", "?!", "?", "??"][level],
-                        GRADE_COLORS[level],
-                        font,
+                        (cx - d, cy + sign * d),
+                        (cx + d, cy - sign * d),
+                        0x2121ff,
+                        (d / 2).max(2),
                     );
-                    let value = format!("−{}", losses[level]);
-                    let digits = value.chars().count() as i32;
-                    let small = (font - 2).min(spacing * 3 / 2 / digits).max(7);
-                    text(dc, x, number_y, &value, GRADE_COLORS[level], small);
-                    x += spacing;
                 }
             }
+            // Centre each group on its destination, leaving the red cross visible.
+            let align = SetTextAlign(dc, TA_CENTER | TA_TOP);
+            let mut marks = [[0; 4]; 64];
+            for g in grades.iter().filter(|g| g.marker) {
+                marks[g.mv.to as usize][g.level] = g.loss;
+            }
+            for (i, losses) in marks.into_iter().enumerate().filter(|(_, m)| *m != [0; 4]) {
+                let sq = Square::index(i);
+                let (cx, cy) = center(sq);
+                let count = losses.iter().filter(|&&v| v > 0).count() as i32;
+                let font = (size - 2).min(r.n / 9 / count).max(9);
+                let y = if threats.has(sq) {
+                    cy - (r.n / 75).max(4) - font * 5 / 4 - 3
+                } else if p.occupied().has(sq) {
+                    cy - r.n / 20
+                } else {
+                    cy - font * 3 / 5
+                };
+                let spacing = (r.n / 9 / count).min(font * 3);
+                let mut x = cx - (count - 1) * spacing / 2;
+                let number_y = if threats.has(sq) {
+                    cy + (r.n / 75).max(4) + 3
+                } else {
+                    y + font * 5 / 4
+                };
+                for level in 1..=3 {
+                    if losses[level] > 0 {
+                        text(
+                            dc,
+                            x,
+                            y,
+                            ["", "?!", "?", "??"][level],
+                            GRADE_COLORS[level],
+                            font,
+                        );
+                        let value = format!("−{}", losses[level]);
+                        let digits = value.chars().count() as i32;
+                        let small = (font - 2).min(spacing * 3 / 2 / digits).max(7);
+                        text(dc, x, number_y, &value, GRADE_COLORS[level], small);
+                        x += spacing;
+                    }
+                }
+            }
+            SetTextAlign(dc, align);
         }
-        SetTextAlign(dc, align);
         let status = if s.stale {
             "Последний ход?"
         } else if let Some(label) = s.mode.exercise() {
@@ -1608,11 +1622,11 @@ unsafe fn paint(
                     ));
                     continue;
                 }
-                for (i, m) in hint.ranked.iter().take(limit).enumerate() {
+                for (i, m) in ranked(hint).iter().take(limit).enumerate() {
                     label.push_str(&format!("  {}.{}", i + 1, m));
                     if s.stale {
                         label.push('?')
-                    } else if *m == hint.mv && p.boards.len() == 1 {
+                    } else if !compact && *m == hint.mv && p.boards.len() == 1 {
                         if let Some(reply) = hint.reply {
                             label.push_str(&format!(" → {reply}"));
                         }

@@ -82,8 +82,8 @@ function labels() {
     ),
     tactics: tr("Тактика и продолжение", "Tactics and continuation"),
     legend: tr(
-      "1 — лучший ход, 2–4 — альтернативы, синий — ответ, оранжевый — вилка, фиолетовый — связка, красный — взятие.",
-      "1 best move · 2–4 alternatives · blue reply · orange fork · violet pin · red capture",
+      "1 — лучший ход. 2 и 3 — варианты с потерей до 0,4 пешки. Наведите на поле для оценки.",
+      "1 best move · 2–3 alternatives within 0.4 pawns · Hover a square for details.",
     ),
     flag: en ? "🇷🇺 RU" : "🇬🇧 EN",
   };
@@ -415,29 +415,6 @@ function hideGrades() {
 $("board").addEventListener("pointerleave", hideGrades);
 window.addEventListener("scroll", showGrades);
 window.addEventListener("blur", hideGrades);
-function markGrades() {
-  if ($("guides").checked && result?.grades) {
-    for (const { move, level, marker, loss } of result.grades) {
-      if (!marker) continue;
-      const cell = $("board").querySelector('[data-square="' + move.slice(2, 4) + '"]');
-      let group = cell.querySelector(".gradeGroup");
-      if (!group) {
-        group = document.createElement("span");
-        group.className = "gradeGroup" + (game.get(move.slice(2, 4)) ? " occupied" : "");
-        cell.append(group);
-      }
-      const badge = document.createElement("span");
-      badge.className = "gradeMark grade" + level;
-      badge.textContent = ["", "?!", "?", "??"][level];
-      const value = document.createElement("span");
-      value.className = "gradeLoss";
-      value.textContent = "−" + loss;
-      badge.append(value);
-      group.append(badge);
-    }
-  }
-  showGrades();
-}
 async function loadGrades(id, fen) {
   const data = await (await fetch("grades?" + fen.replaceAll(" ", "_"))).text();
   if (id !== generation || !data || data === "error") return;
@@ -445,11 +422,10 @@ async function loadGrades(id, fen) {
     const [move, level, marker, loss] = line.split(" ");
     return { move, level: Number(level), marker: marker === "1", loss: Number(loss) };
   });
-  markGrades();
+  board();
 }
 function board() {
   opening();
-  const possible = new Set();
   $("forks").replaceChildren();
   if ($("guides").checked) {
     const g = new Chess(game.fen());
@@ -458,7 +434,6 @@ function board() {
       const targets = attacks(g, move.to);
       g.undo();
       if (targets.length < 2) continue;
-      possible.add(move.to);
       const btn = document.createElement("button");
       btn.textContent =
         tr("Вилка? ", "Fork? ") + move.san + " → " + targets.join(", ");
@@ -534,16 +509,13 @@ function board() {
     if (p) {
       if (p.color === "w") cls += "w ";
       if ($("guides").checked && pinned(game, s)) {
-        cls += "pin ";
         text.push(tr("Связка ", "Pin ") + s);
       }
       const victims = attacks(game, s);
       if (victims.length >= 2) {
-        for (const v of victims) arrow(s, v, "#e38915");
         text.push(tr("Вилка ", "Fork ") + s + " → " + victims.join(", "));
       }
     }
-    if (possible.has(s)) cls += "possible ";
     if (selected === s) cls += "sel ";
     if (m) cls += m.isCapture() ? "hit" : "dot";
     const coord = (i % 8 === 0 ? s[1] : "") + (i >= 56 ? s[0] : "");
@@ -562,7 +534,9 @@ function board() {
   if (result?.move && result.move !== "-") {
     const g = new Chess(game.fen()),
       m = g.move(apply(result.move));
-    const variants = (result.alternatives || []).map((uci) =>
+    const variants = (result.alternatives || [])
+      .filter(uci => result.grades?.some(g => g.move === uci && g.loss <= 40))
+      .slice(0, 2).map((uci) =>
       new Chess(game.fen()).move(apply(uci)),
     );
     for (let i = variants.length - 1; i >= 0; i--) {
@@ -581,12 +555,10 @@ function board() {
           " → " +
           targets.join(", "),
       );
-      for (const v of targets) arrow(m.to, v, "#e38915");
     }
     if (m.captured) text.push(tr("Взятие ", "Capture ") + m.to);
     if (result.reply !== "-") {
       const r = g.move(apply(result.reply));
-      arrow(r.from, r.to, "#285cd2");
       line += " → " + r.san;
     }
     variants.forEach((v, i) => { line += ` · ${i + 2}. ${v.san}`; });
@@ -602,7 +574,7 @@ function board() {
     '</g><g id="warningArrows" mask="url(#cut)" fill="none" stroke-linecap="round" stroke-linejoin="round"></g>' +
     ($("guides").checked ? `<g id="bestArrow"><g mask="url(#cut)">${bestArrow}</g>${bestBadge}</g>` : "") +
     "</svg>";
-  markGrades();
+  showGrades();
   $("pv").textContent = line;
   $("patterns").textContent = text.join(" · ") || "—";
 }
